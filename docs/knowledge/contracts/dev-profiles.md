@@ -203,9 +203,10 @@ run as in their dev twins.
   tasks resolve the script from the materialized Git or OCI bundle. UI setup
   runs in the guest so it hydrates the container's dependency volumes.
 
-The container API and jobs panes provision a pinned Linux Oxide binary in the
-workspace user's cache and verify the published archive checksum before use.
-Hybrid panes use the host toolchain.
+The container API and jobs panes provision a checksum-verified Linux Oxide
+binary and initialize the API workspace toolchain under a shared lock. They
+release the lock before starting the workloads. Container sessions allow up
+to 15 minutes for cold-build readiness. Hybrid panes use the host toolchain.
 
 The release server builds with `vite build` in watch mode, waits for the
 SvelteKit adapter to finish writing, then serves the output with no Vite

@@ -229,7 +229,7 @@ class BootstrapSourcesTest(unittest.TestCase):
             "profiles.enabled": True, "profiles.dev": "hybrid",
             "sources.siblings": False,
             "dirs.front": "apps/acme-front", "dirs.admin": "apps/acme-admin",
-            "catalogs.api": "acme-api",
+            "dirs.api": "apps/acme-api", "catalogs.api": "acme-api",
         })
         tasks = fx.effective()["tasks"]
         for pane in ("front", "admin"):
@@ -253,10 +253,11 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertEqual(tasks[selector]["run_in"], "either")
             command = tasks[selector]["run"]
             self.assertIn("/scripts/dev/guest-oxide.sh", command)
-            self.assertTrue(command.endswith(f' "acme-api/{pane}"'), command)
+            self.assertTrue(command.endswith(f' "apps/acme-api" "acme-api/{pane}"'), command)
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
                 self.assertEqual(entry["run"], f"effigy {selector}")
+                self.assertEqual(tasks[profile]["health_wait_timeout_secs"], 900)
 
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the

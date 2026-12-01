@@ -242,7 +242,7 @@ run = 'cd {repo}/{{ app[1] }} && exec env ENVIRONMENT=effigy bun "{{ bundle.root
 {% endfor %}{% for workload in ["api", "jobs"] %}[tasks."workspace:rust:{{ workload }}"]
 visibility = "internal"
 run_in = "either"
-run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" "{{ sel_api }}/{{ workload }}"'
+run = 'cd {repo} && exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" "{{ inputs.dirs.api or "app-api" }}" "{{ sel_api }}/{{ workload }}"'
 
 {% endfor %}# The whole-stack container session. It is `dev` unless the consumer makes
 # the hybrid profile its default, in which case it stays as `dev:container`.
@@ -254,6 +254,7 @@ container_lifecycle = true
 secrets = "required"
 gateway = true
 health_wait = true
+health_wait_timeout_secs = 900
 concurrent = [
   { name = "front", task = "{{ sel_front }}/dev", setup = [{ run = "cd {repo} && effigy workspace:front:prepare" }], start = 6, tab = 1 },
   { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ run = "cd {repo} && effigy workspace:admin:prepare" }], start = 5, tab = 2 },
@@ -275,6 +276,7 @@ container_lifecycle = true
 secrets = "required"
 gateway = true
 health_wait = true
+health_wait_timeout_secs = 900
 concurrent = [
 {% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ run = "cd {repo} && effigy workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
 {% endfor %}  { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
