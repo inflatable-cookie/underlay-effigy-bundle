@@ -24,7 +24,6 @@ import {
   managedContext,
   scopePublicConfig,
   untilSignal,
-  writeListenerReport,
 } from "./managed-listener.mjs";
 
 const BUILD_DIR = resolve(process.env.EFFIGY_RELEASE_BUILD_DIR || "build");
@@ -299,7 +298,6 @@ async function main() {
     if (!address || typeof address === "string" || address.address !== host) {
       throw new Error("release server did not bind the requested IPv4 loopback socket");
     }
-    await writeListenerReport(context, address);
   }
   log(`listening on ${address.address}:${address.port}; building ${cwd}`);
 

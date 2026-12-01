@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { managedContext } from "./managed-listener.mjs";
 import { adapterKind, resolveStatic } from "./release-server.mjs";
 
 function buildDir(files) {
@@ -56,4 +57,42 @@ test("adapter kind comes from svelte.config", () => {
   assert.equal(adapterKind(node), "node");
   assert.equal(adapterKind(staticApp), "static");
   assert.equal(adapterKind(buildDir({})), "static");
+});
+
+test("managedContext requires only bind and profile URLs, not listener report env vars", () => {
+  const keys = [
+    "EFFIGY_MANAGED_HOST_LISTENER_BIND",
+    "EFFIGY_MANAGED_HOST_LISTENER_REPORT_FILE",
+    "EFFIGY_MANAGED_HOST_LISTENER_GENERATION",
+    "EFFIGY_PROFILE_GATEWAY_HTTPS_PORT",
+    "EFFIGY_PROFILE_PUBLIC_URL",
+    "EFFIGY_MANAGED_HOST_API_PUBLIC_URL",
+    "EFFIGY_PROFILE_FRONT_PUBLIC_URL",
+    "EFFIGY_PROFILE_ADMIN_PUBLIC_URL",
+  ];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    delete process.env.EFFIGY_MANAGED_HOST_LISTENER_REPORT_FILE;
+    delete process.env.EFFIGY_MANAGED_HOST_LISTENER_GENERATION;
+    process.env.EFFIGY_MANAGED_HOST_LISTENER_BIND = "127.0.0.1:4173";
+    process.env.EFFIGY_PROFILE_GATEWAY_HTTPS_PORT = "443";
+    process.env.EFFIGY_PROFILE_PUBLIC_URL = "https://front.example.test";
+    process.env.EFFIGY_MANAGED_HOST_API_PUBLIC_URL = "https://api.example.test";
+    process.env.EFFIGY_PROFILE_FRONT_PUBLIC_URL = "https://front.example.test";
+    process.env.EFFIGY_PROFILE_ADMIN_PUBLIC_URL = "https://admin.example.test";
+
+    const context = managedContext();
+    assert.equal(context.host, "127.0.0.1");
+    assert.equal(context.port, 4173);
+    assert.equal(context.gatewayPort, 443);
+    assert.equal(context.publicUrl.origin, "https://front.example.test");
+    assert.equal(context.apiUrl.origin, "https://api.example.test");
+    assert.equal("reportPath" in context, false);
+    assert.equal("generation" in context, false);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });

@@ -103,13 +103,11 @@ readiness, a TLS route, and `depends_on`. For a listener it passes
 `PORT`. Effigy verifies kernel ownership and readiness before publication.
 Dependents receive current internal/public URLs, state file and generation
 through `EFFIGY_MANAGED_HOST_<NAME>_*` and restart on dependency
-endpoint/readiness changes. Effigy still sets
-`EFFIGY_MANAGED_HOST_LISTENER_REPORT_FILE` and
-`EFFIGY_MANAGED_HOST_LISTENER_GENERATION` as a courtesy for older adapter
-scripts, but it never reads a listener report: the answering owned socket is
-the ownership and readiness story. Failed-generation diagnostics describe
-ownership, HTTP readiness and publication phases; they are not ownership
-authority.
+endpoint/readiness changes. The answering owned socket on the reserved bind is
+the entire ownership and readiness story; the bundle's managed listener
+adapters neither require nor write a listener report file. Failed-generation
+diagnostics describe ownership, HTTP readiness and publication phases; they are
+not ownership authority.
 
 The API host process is `profile_env.py exec <container> -- effigy
 profile:api`. `profile_env.py` maps the profile environment and execs the

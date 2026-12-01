@@ -8,7 +8,6 @@ import {
   generatePublicConfig,
   managedContext,
   scopePublicConfig,
-  writeListenerReport,
 } from "./managed-listener.mjs";
 
 async function main() {
@@ -48,7 +47,6 @@ async function main() {
     await server.close();
     throw new Error("Vite did not bind the requested IPv4 loopback socket");
   }
-  await writeListenerReport(context, address);
 
   server.printUrls();
   await new Promise((resolveClose) => {
