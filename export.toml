@@ -231,14 +231,17 @@ run = [
 {% set container_ui = [("front", inputs.dirs.front or "app-front", inputs.front_port, 6, 1), ("admin", inputs.dirs.admin or "app-admin", inputs.admin_port, 5, 2)] %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
 visibility = "internal"
+run_in = "host"
 run = 'cd {repo} && exec sh "{{ bundle.root }}/scripts/dev/ui-setup.sh" {{ app[0] }} {{ ui_setup_args }}'
 
 [tasks."workspace:{{ app[0] }}:release"]
 visibility = "internal"
+run_in = "host"
 run = 'cd {repo}/{{ app[1] }} && exec env ENVIRONMENT=effigy bun "{{ bundle.root }}/scripts/dev/release-server.mjs" --host 0.0.0.0 --port {{ app[2] }}'
 
 {% endfor %}[tasks."workspace:rust:run"]
 visibility = "internal"
+run_in = "host"
 run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" {args}'
 
 # The whole-stack container session. It is `dev` unless the consumer makes
