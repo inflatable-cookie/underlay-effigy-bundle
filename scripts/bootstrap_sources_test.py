@@ -235,6 +235,8 @@ class BootstrapSourcesTest(unittest.TestCase):
         for pane in ("front", "admin"):
             setup = f"workspace:{pane}:prepare"
             serve = f"workspace:{pane}:release"
+            self.assertEqual(tasks[setup]["run_in"], "either")
+            self.assertEqual(tasks[serve]["run_in"], "either")
             self.assertIn("/scripts/dev/ui-setup.sh", tasks[setup]["run"])
             setup_run = run_effigy([setup], fx.consumer)
             self.assertEqual(setup_run.returncode, 0, setup_run.stdout + setup_run.stderr)
@@ -248,6 +250,7 @@ class BootstrapSourcesTest(unittest.TestCase):
                 self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
         for pane in ("api", "jobs"):
             selector = f"workspace:rust:{pane}"
+            self.assertEqual(tasks[selector]["run_in"], "either")
             command = tasks[selector]["run"]
             self.assertIn("/scripts/dev/guest-oxide.sh", command)
             self.assertTrue(command.endswith(f' "acme-api/{pane}"'), command)
