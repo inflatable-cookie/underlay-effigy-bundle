@@ -253,8 +253,8 @@ health_wait = true
 concurrent = [
   { name = "front", task = "{{ sel_front }}/dev", setup = [{ run = "cd {repo} && effigy workspace:front:prepare" }], start = 6, tab = 1 },
   { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ run = "cd {repo} && effigy workspace:admin:prepare" }], start = 5, tab = 2 },
-  { name = "api", run = "cd {repo} && effigy workspace:rust:run -- {{ sel_api }}/api", start = 4, tab = 3 },
-  { name = "jobs", run = "cd {repo} && effigy workspace:rust:run -- {{ sel_api }}/jobs", start = 3, tab = 4, after = ["environment"] },
+  { name = "api", run = "effigy workspace:rust:run -- {{ sel_api }}/api", start = 4, tab = 3 },
+  { name = "jobs", run = "effigy workspace:rust:run -- {{ sel_api }}/jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
   { role = "lifecycle", start = 1, tab = 6 },
 ]
@@ -272,9 +272,9 @@ secrets = "required"
 gateway = true
 health_wait = true
 concurrent = [
-{% for app in container_ui %}  { name = "{{ app[0] }}", run = "cd {repo} && effigy workspace:{{ app[0] }}:release", setup = [{ run = "cd {repo} && effigy workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
-{% endfor %}  { name = "api", run = "cd {repo} && effigy workspace:rust:run -- {{ sel_api }}/api", start = 4, tab = 3 },
-  { name = "jobs", run = "cd {repo} && effigy workspace:rust:run -- {{ sel_api }}/jobs", start = 3, tab = 4, after = ["environment"] },
+{% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ run = "cd {repo} && effigy workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
+{% endfor %}  { name = "api", run = "effigy workspace:rust:run -- {{ sel_api }}/api", start = 4, tab = 3 },
+  { name = "jobs", run = "effigy workspace:rust:run -- {{ sel_api }}/jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
   { role = "lifecycle", start = 1, tab = 6 },
 ]
