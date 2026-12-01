@@ -224,6 +224,31 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assert_no_retired(eff)
         self.assert_plan(fx, JS_ROOT_SETUP)
 
+    def test_container_release_resolves_setup_and_bundle_assets_in_the_guest(self) -> None:
+        eff = self.fixture(inputs={
+            "profiles.enabled": True, "profiles.dev": "hybrid",
+            "dirs.front": "apps/acme-front", "dirs.admin": "apps/acme-admin",
+            "catalogs.api": "acme-api",
+        }).effective()
+        tasks = eff["tasks"]
+        for pane in ("front", "admin"):
+            setup = f"workspace:{pane}:prepare"
+            serve = f"workspace:{pane}:release"
+            self.assertTrue(tasks[setup]["run"]["rhai"].endswith("/scripts/dev/ui-setup.rhai"))
+            self.assertIn(f"cd {{repo}}/apps/acme-{pane}", tasks[serve]["run"])
+            self.assertIn("/scripts/dev/release-server.mjs", tasks[serve]["run"])
+            self.assertNotIn(".effigy/cache/bundles", tasks[serve]["run"])
+            release = next(entry for entry in tasks["dev:container:release"]["concurrent"] if entry["name"] == pane)
+            self.assertEqual(release["run"], f"cd {{repo}} && effigy {serve}")
+            for profile in ("dev:container", "dev:container:release"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
+                self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
+        self.assertIn("/scripts/dev/guest-oxide.sh", tasks["workspace:rust:run"]["run"])
+        for profile in ("dev:container", "dev:container:release"):
+            for pane in ("api", "jobs"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
+                self.assertEqual(entry["run"], f"cd {{repo}} && effigy workspace:rust:run -- acme-api/{pane}")
+
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the
     # rendered command keeps profile_env.py, the owning task, secrets and the

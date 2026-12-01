@@ -96,7 +96,12 @@ let shell = "";
 shell += "set -eu\n";
 shell += "\n";
 shell += "runtime_root='" + runtime_root + "'\n";
-shell += "setup_task_name='" + task_name + "'\n";
+let setup_task_name = switch task_name {
+    "workspace:front:prepare" => "front",
+    "workspace:admin:prepare" => "admin",
+    _ => task_name,
+};
+shell += "setup_task_name='" + setup_task_name + "'\n";
 shell += "repo_root='" + repo_root + "'\n";
 shell += "\n";
 shell += "lock_dir=\"$runtime_root/ui-setup.lock\"\n";

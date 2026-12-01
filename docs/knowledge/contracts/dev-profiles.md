@@ -199,9 +199,13 @@ run as in their dev twins.
   `dev:hybrid:release` is the TUI (quitting stops the profile);
   `dev:hybrid:release:up`, `:status`, `:logs` and `:down` operate it detached.
 - `dev:container:release`: the container session with front and admin running
-  the release server inside the workspace container on the usual ports. The
-  container reaches the script through the repo's bundle cache, so it needs a
-  git or OCI bundle source, not a local path bundle.
+  the release server inside the workspace container on the usual ports. Guest
+  tasks resolve the script from the materialized Git or OCI bundle. UI setup
+  runs in the guest so it hydrates the container's dependency volumes.
+
+The container API and jobs panes provision a pinned Linux Oxide binary in the
+workspace user's cache and verify the published archive checksum before use.
+Hybrid panes use the host toolchain.
 
 The release server builds with `vite build` in watch mode, waits for the
 SvelteKit adapter to finish writing, then serves the output with no Vite
