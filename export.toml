@@ -230,7 +230,7 @@ run = [
 {% set container_ui = [("front", inputs.dirs.front or "app-front", inputs.front_port, 6, 1), ("admin", inputs.dirs.admin or "app-admin", inputs.admin_port, 5, 2)] %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
 visibility = "internal"
-run = { rhai = "{{ bundle.root }}/scripts/dev/ui-setup.rhai" }
+run = [{ rhai = "{{ bundle.root }}/scripts/dev/ui-setup.rhai" }]
 
 [tasks."workspace:{{ app[0] }}:release"]
 visibility = "internal"

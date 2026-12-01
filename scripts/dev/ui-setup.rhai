@@ -389,7 +389,7 @@ if admin_dir != "" {
 
 shell += "case \"$setup_task_name\" in\n";
 
-shell += "  front) selected_dir=$(resolve_first_package_dir " + front_args + ")\n";
+shell += "  front) selected_dir=$(resolve_first_package_dir " + front_args + ") || selected_dir=\n";
 shell += "    if [ -z \"$selected_dir\" ]; then\n";
 shell += "      printf '[warn] skipping front; none of these package dirs exist\\n'\n";
 shell += "    else\n";
@@ -397,7 +397,7 @@ shell += "      root_workspace_detected || ensure_bun_install \"$selected_dir\" 
 shell += "      ensure_svelte_sync_if_present \"$selected_dir\" \"front\"\n";
 shell += "    fi ;;\n";
 
-shell += "  admin) selected_dir=$(resolve_first_package_dir " + admin_args + ")\n";
+shell += "  admin) selected_dir=$(resolve_first_package_dir " + admin_args + ") || selected_dir=\n";
 shell += "    if [ -z \"$selected_dir\" ]; then\n";
 shell += "      printf '[warn] skipping admin; none of these package dirs exist\\n'\n";
 shell += "    else\n";

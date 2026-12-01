@@ -225,16 +225,19 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assert_plan(fx, JS_ROOT_SETUP)
 
     def test_container_release_resolves_setup_and_bundle_assets_in_the_guest(self) -> None:
-        eff = self.fixture(inputs={
+        fx = self.fixture(inputs={
             "profiles.enabled": True, "profiles.dev": "hybrid",
+            "sources.siblings": False,
             "dirs.front": "apps/acme-front", "dirs.admin": "apps/acme-admin",
             "catalogs.api": "acme-api",
-        }).effective()
-        tasks = eff["tasks"]
+        })
+        tasks = fx.effective()["tasks"]
         for pane in ("front", "admin"):
             setup = f"workspace:{pane}:prepare"
             serve = f"workspace:{pane}:release"
-            self.assertTrue(tasks[setup]["run"]["rhai"].endswith("/scripts/dev/ui-setup.rhai"))
+            self.assertTrue(tasks[setup]["run"][0]["rhai"].endswith("/scripts/dev/ui-setup.rhai"))
+            setup_run = run_effigy([setup], fx.consumer)
+            self.assertEqual(setup_run.returncode, 0, setup_run.stdout + setup_run.stderr)
             self.assertIn(f"cd {{repo}}/apps/acme-{pane}", tasks[serve]["run"])
             self.assertIn("/scripts/dev/release-server.mjs", tasks[serve]["run"])
             self.assertNotIn(".effigy/cache/bundles", tasks[serve]["run"])
