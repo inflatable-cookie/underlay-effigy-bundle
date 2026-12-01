@@ -246,11 +246,14 @@ class BootstrapSourcesTest(unittest.TestCase):
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
                 self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
-        self.assertIn("/scripts/dev/guest-oxide.sh", tasks["workspace:rust:run"]["run"])
-        for profile in ("dev:container", "dev:container:release"):
-            for pane in ("api", "jobs"):
+        for pane in ("api", "jobs"):
+            selector = f"workspace:rust:{pane}"
+            command = tasks[selector]["run"]
+            self.assertIn("/scripts/dev/guest-oxide.sh", command)
+            self.assertTrue(command.endswith(f' "acme-api/{pane}"'), command)
+            for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
-                self.assertEqual(entry["run"], f"effigy workspace:rust:run -- acme-api/{pane}")
+                self.assertEqual(entry["run"], f"effigy {selector}")
 
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the

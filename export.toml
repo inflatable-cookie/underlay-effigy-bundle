@@ -239,12 +239,12 @@ visibility = "internal"
 run_in = "host"
 run = 'cd {repo}/{{ app[1] }} && exec env ENVIRONMENT=effigy bun "{{ bundle.root }}/scripts/dev/release-server.mjs" --host 0.0.0.0 --port {{ app[2] }}'
 
-{% endfor %}[tasks."workspace:rust:run"]
+{% endfor %}{% for workload in ["api", "jobs"] %}[tasks."workspace:rust:{{ workload }}"]
 visibility = "internal"
 run_in = "host"
-run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" {args}'
+run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" "{{ sel_api }}/{{ workload }}"'
 
-# The whole-stack container session. It is `dev` unless the consumer makes
+{% endfor %}# The whole-stack container session. It is `dev` unless the consumer makes
 # the hybrid profile its default, in which case it stays as `dev:container`.
 {% if hybrid_default %}[tasks."dev:container"]{% else %}[tasks.dev]{% endif %}
 group = "Development"
@@ -257,8 +257,8 @@ health_wait = true
 concurrent = [
   { name = "front", task = "{{ sel_front }}/dev", setup = [{ run = "cd {repo} && effigy workspace:front:prepare" }], start = 6, tab = 1 },
   { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ run = "cd {repo} && effigy workspace:admin:prepare" }], start = 5, tab = 2 },
-  { name = "api", run = "effigy workspace:rust:run -- {{ sel_api }}/api", start = 4, tab = 3 },
-  { name = "jobs", run = "effigy workspace:rust:run -- {{ sel_api }}/jobs", start = 3, tab = 4, after = ["environment"] },
+  { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
+  { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
   { role = "lifecycle", start = 1, tab = 6 },
 ]
@@ -277,8 +277,8 @@ gateway = true
 health_wait = true
 concurrent = [
 {% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ run = "cd {repo} && effigy workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
-{% endfor %}  { name = "api", run = "effigy workspace:rust:run -- {{ sel_api }}/api", start = 4, tab = 3 },
-  { name = "jobs", run = "effigy workspace:rust:run -- {{ sel_api }}/jobs", start = 3, tab = 4, after = ["environment"] },
+{% endfor %}  { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
+  { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
   { role = "lifecycle", start = 1, tab = 6 },
 ]
