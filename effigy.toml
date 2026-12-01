@@ -1,8 +1,12 @@
 [tasks."proof:dev-profiles:public-origin"]
+group = "Validation"
+description = "Verify SvelteKit public-origin hook wrapper under HTTPS gateway"
 run = "node --test --test-timeout=15000 --test-force-exit scripts/dev/sveltekit-public-origin.test.mjs"
 run_in = "host"
 
 [tasks."test:profiles"]
+group = "Validation"
+description = "Run profile_env.py and release-server.mjs unit tests"
 run = [
   "python3 scripts/dev/profile_env_test.py",
   "node --test --test-timeout=15000 --test-force-exit scripts/dev/release-server.test.mjs",
@@ -12,9 +16,13 @@ run_in = "host"
 # Source, render and plan regression for the bootstrap setup and pinned
 # sources. Fixture-only: consumer checkouts are never read or written.
 [tasks."proof:bootstrap-sources"]
+group = "Validation"
+description = "Verify bundle rendering, bootstrap setup, and pinned source resolution"
 run = "python3.11 scripts/bootstrap_sources_test.py"
 run_in = "host"
 
 [tasks."proof:dns-base-domain"]
+group = "Validation"
+description = "Verify checkout and profile DNS base-domain resolution"
 run = "python3.11 -B scripts/dns_base_domain_test.py"
 run_in = "host"

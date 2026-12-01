@@ -37,7 +37,10 @@ class DnsBaseDomainTest(unittest.TestCase):
         return payload["result"]
 
     def assert_host_domains(self, report: dict, domain: str) -> None:
-        self.assertEqual(report["base_domain"], {"declared": domain, "effective": domain})
+        self.assertEqual(report["base_domain"]["declared"], domain)
+        self.assertEqual(report["base_domain"]["effective"], domain)
+        self.assertIs(report["base_domain"].get("inferred", False), False)
+        self.assertIsNone(report["base_domain"].get("warning"))
         self.assertEqual(report["cookie_domain"], domain)
         self.assertEqual(report["relying_party_id"], domain)
 

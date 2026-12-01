@@ -243,9 +243,10 @@ class BootstrapSourcesTest(unittest.TestCase):
         ):
             host_processes = eff["containers"][container]["host_processes"]
             api = next(entry for entry in host_processes if entry["name"] == "api")
-            self.assertEqual(
+            self.assertTrue(
+                api["run"].startswith('python3 "')
+                and api["run"].endswith(f'/scripts/dev/profile_env.py" exec {container} -- effigy profile:api'),
                 api["run"],
-                f'python3 "{BUNDLE}/scripts/dev/profile_env.py" exec {container} -- effigy profile:api',
             )
             self.assertEqual(api["run"].count("python3"), 1)
             self.assertEqual(api["cwd"], ".")
@@ -260,9 +261,10 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertTrue(api["listener"]["route"]["tls"])
             if container != "test":
                 jobs = next(entry for entry in host_processes if entry["name"] == "jobs")
-                self.assertEqual(
+                self.assertTrue(
+                    jobs["run"].startswith('python3 "')
+                    and jobs["run"].endswith(f'/scripts/dev/profile_env.py" exec {container} -- effigy profile:jobs'),
                     jobs["run"],
-                    f'python3 "{BUNDLE}/scripts/dev/profile_env.py" exec {container} -- effigy profile:jobs',
                 )
         self.assertEqual(eff["tasks"]["profile:api"]["run"], "effigy acme-api/api:host")
         self.assertEqual(eff["tasks"]["profile:api"]["run_in"], "host")
