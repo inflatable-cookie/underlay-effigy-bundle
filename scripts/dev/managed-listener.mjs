@@ -1,6 +1,6 @@
-// Shared glue for bundle-owned managed host listeners: Effigy's bind and
-// report protocol, and the per-checkout public API config the front and admin
-// apps compile in. Used by the Vite dev adapter and the release server.
+// Shared glue for bundle-owned managed host listeners: Effigy's bind contract
+// and the per-checkout public API config the front and admin apps compile in.
+// Used by the Vite dev adapter and the release server.
 
 import { spawnSync } from "node:child_process";
 import { open, readFile, rename } from "node:fs/promises";
@@ -22,7 +22,7 @@ export function parseBind(raw) {
   return { host: "127.0.0.1", port };
 }
 
-/** The managed listener's bind, report target and the profile's public URLs. */
+/** The managed listener's bind and the profile's public URLs. */
 export function managedContext() {
   const { host, port } = parseBind(required("EFFIGY_MANAGED_HOST_LISTENER_BIND"));
   const gatewayPort = Number(required("EFFIGY_PROFILE_GATEWAY_HTTPS_PORT"));
@@ -43,8 +43,6 @@ export function managedContext() {
     host,
     port,
     gatewayPort,
-    reportPath: resolve(required("EFFIGY_MANAGED_HOST_LISTENER_REPORT_FILE")),
-    generation: required("EFFIGY_MANAGED_HOST_LISTENER_GENERATION"),
     ...urls,
   };
 }
@@ -98,18 +96,6 @@ export async function scopePublicConfig({ apiUrl, frontUrl, adminUrl }) {
   await writeAtomically(
     publicConfigPath,
     `export const publicApiConfig = ${JSON.stringify(publicConfig, null, 2)} as const;\n`,
-  );
-}
-
-/** Tell Effigy which socket this listener bound. */
-export async function writeListenerReport({ reportPath, generation }, address) {
-  await writeAtomically(
-    reportPath,
-    JSON.stringify({
-      schema: "effigy.managed.host-listener-report.v1",
-      generation,
-      address: `${address.address}:${address.port}`,
-    }),
   );
 }
 
