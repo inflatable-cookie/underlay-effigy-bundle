@@ -175,10 +175,15 @@ description = "Google OAuth client secret when Google login is enabled."
 # `apps/*` / `packages/*` contract own a single root `package.json` + `bun.lock`,
 # so per-package hydration is drift.
 [tasks."workspace:js:prepare"]
+visibility = "internal"
+group = "Maintenance"
+description = "Hydrate root JS workspace dependencies from frozen bun.lock"
 run = "cd {repo} && bun install --frozen-lockfile"
 run_in = "host"
 
 {% endif %}[tasks.health]
+group = "Validation"
+description = "Run health checks across all workspace packages"
 run = [
 {% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/health" },
 {% endif %}  { task = "{{ sel_api }}/health" },
@@ -191,10 +196,14 @@ run = [
 # Re-run the bucket and CORS bootstrap against a running stack. Shares the
 # bootstrap script so both paths name the same bucket.
 [tasks."silo:reconcile"]
+group = "Operations"
+description = "Reconcile local S3/Silo bucket and CORS rules against a running stack"
 run = [{ rhai = "{{ bundle.root }}/scripts/bootstrap-silo.rhai" }]
 run_in = "host"
 
 [tasks.validate]
+group = "Validation"
+description = "Run validation checks across all workspace packages"
 run = [
 {% if inputs.sources.siblings %}  { task = "underlay/validate" },
 {% endif %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/validate" },
@@ -206,6 +215,8 @@ run = [
 ]
 
 [tasks.qa]
+group = "Validation"
+description = "Run full health, validation, and docs QA checks"
 run = [
   { task = "health" },
   { task = "validate" },
@@ -217,6 +228,8 @@ run = [
 # The whole-stack container session. It is `dev` unless the consumer makes
 # the hybrid profile its default, in which case it stays as `dev:container`.
 {% if hybrid_default %}[tasks."dev:container"]{% else %}[tasks.dev]{% endif %}
+group = "Development"
+description = "Start the full containerized development TUI session"
 mode = "tui"
 container_lifecycle = true
 secrets = "required"
@@ -236,6 +249,8 @@ concurrent = [
 # the production bundle; refresh to see them. The release server ships in
 # this bundle; the container reaches it through the repo's bundle cache.
 [tasks."dev:container:release"]
+group = "Development"
+description = "Start the containerized development TUI serving production UI builds"
 mode = "tui"
 container_lifecycle = true
 secrets = "required"
@@ -367,16 +382,24 @@ tls = true
 # Host processes carry no vault secrets of their own, and task secrets do
 # not reach composed child tasks; run the API as a nested command instead.
 [tasks."profile:api"]
+visibility = "internal"
+group = "Maintenance"
+description = "Run the API host process with vault secrets for hybrid profiles"
 run = "effigy {{ inputs.profiles.api_task or (sel_api ~ '/api') }}"
 run_in = "host"
 secrets = "required"
 
 [tasks."profile:jobs"]
+visibility = "internal"
+group = "Maintenance"
+description = "Run the jobs host process with vault secrets for hybrid profiles"
 run = "effigy {{ inputs.profiles.jobs_task or (sel_api ~ '/jobs') }}"
 run_in = "host"
 secrets = "required"
 
 [tasks."dev:hybrid"]
+group = "Development"
+description = "Start hybrid profile containers and bootstrap services in detached mode"
 run = [
   { task = "container hybrid up --detach" },
   "python3 \"{{ bundle.root }}/scripts/dev/profile_env.py\" bootstrap hybrid",
@@ -386,20 +409,28 @@ secrets = "required"
 env = { {{ hybrid_env }} }
 
 [tasks."dev:hybrid:status"]
+group = "Development"
+description = "Show status of the hybrid profile containers and host listeners"
 run = [{ task = "container hybrid status" }]
 run_in = "host"
 
 [tasks."dev:hybrid:logs"]
+group = "Development"
+description = "Follow logs from the hybrid profile"
 run = [{ task = "container hybrid logs --follow" }]
 run_in = "host"
 
 [tasks."dev:hybrid:down"]
+group = "Development"
+description = "Stop the hybrid profile containers and host listeners"
 run = [{ task = "container hybrid down" }]
 run_in = "host"
 
 # Run a host command against the running hybrid profile's services, e.g.
 # `effigy hybrid:exec -- cargo run --bin migrate`.
 [tasks."hybrid:exec"]
+group = "Development"
+description = "Run a host command with the running hybrid profile environment"
 run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" exec hybrid -- {args}'
 run_in = "host"
 secrets = "required"
@@ -409,6 +440,9 @@ env = { {{ hybrid_env }} }
 # host process following its log. `dev:hybrid:session` wraps it so quitting
 # always stops the stack.
 [tasks."dev:hybrid:tui"]
+visibility = "internal"
+group = "Maintenance"
+description = "Internal TUI layout for the hybrid dev session"
 mode = "tui"
 run_in = "host"
 concurrent = [
@@ -420,6 +454,8 @@ concurrent = [
 ]
 
 [tasks."dev:hybrid:session"]
+group = "Development"
+description = "Start the interactive hybrid development TUI session"
 run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui'
 run_in = "host"
 
@@ -427,10 +463,15 @@ run_in = "host"
 # server, no HMR. Saves rebuild the production bundle; refresh to see them.
 # Shares the container profile's data like `hybrid`, and takes over from it.
 [tasks."dev:hybrid:release"]
+group = "Development"
+description = "Start the interactive hybrid TUI serving production UI builds"
 run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid-release --tui dev:hybrid:release:tui'
 run_in = "host"
 
 [tasks."dev:hybrid:release:tui"]
+visibility = "internal"
+group = "Maintenance"
+description = "Internal TUI layout for the hybrid-release dev session"
 mode = "tui"
 run_in = "host"
 concurrent = [
@@ -442,6 +483,9 @@ concurrent = [
 ]
 
 [tasks."dev:hybrid:release:up"]
+visibility = "internal"
+group = "Maintenance"
+description = "Start hybrid-release containers and bootstrap services in detached mode"
 run = [
   { task = "container hybrid-release up --detach" },
   "python3 \"{{ bundle.root }}/scripts/dev/profile_env.py\" bootstrap hybrid-release",
@@ -451,29 +495,41 @@ secrets = "required"
 env = { {{ hybrid_env }} }
 
 [tasks."dev:hybrid:release:status"]
+group = "Development"
+description = "Show status of the hybrid-release profile"
 run = [{ task = "container hybrid-release status" }]
 run_in = "host"
 
 [tasks."dev:hybrid:release:logs"]
+group = "Development"
+description = "Follow logs from the hybrid-release profile"
 run = [{ task = "container hybrid-release logs --follow" }]
 run_in = "host"
 
 [tasks."dev:hybrid:release:down"]
+group = "Development"
+description = "Stop the hybrid-release profile"
 run = [{ task = "container hybrid-release down" }]
 run_in = "host"
 
 {% if hybrid_default %}
 [tasks.dev]
+group = "Development"
+description = "Start the default local development session"
 run = [{ task = "dev:hybrid:session" }]
 run_in = "host"
 
 [tasks."dev:down"]
+group = "Development"
+description = "Stop the default local development session"
 run = [{ task = "dev:hybrid:down" }]
 run_in = "host"
 {% endif %}
 
 # Fresh data, one configured selector, then teardown. Never implies qa.
 [tasks."dev:test"]
+group = "Validation"
+description = "Run the configured test task against a fresh disposable test stack"
 run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" test test --task "{{ inputs.profiles.test_task }}" --timeout {{ inputs.profiles.test_timeout_secs }}'
 run_in = "host"
 secrets = "required"
@@ -483,6 +539,9 @@ env = { {{ test_env }} }
 {% if inputs.sources.siblings and not inputs.workspace.js_root %}# Bootstrap dependency preparation for the pinned sibling checkouts and the
 # front/admin packages. Same fingerprinted hydration the dev tabs use.
 [tasks."deps:prepare"]
+visibility = "internal"
+group = "Maintenance"
+description = "Prepare pinned sibling checkouts and JS dependencies for bootstrap"
 run = [{ rhai = "{{ bundle.root }}/scripts/dev/ui-setup.rhai" }]
 run_in = "host"
 
@@ -618,13 +677,22 @@ source = "operator"
 notes = "Managed Postgres connection string for primary database `{% if inputs.databases %}{{ inputs.databases|first }}{% else %}app{% endif %}`"
 
 [tasks."smoke:error-logging"]
+visibility = "internal"
+group = "Maintenance"
+description = "Smoke-test error logging delivery"
 run = [{ rhai = "{{ bundle.root }}/scripts/error-reporting.rhai" }]
 run_in = "host"
 
 [tasks."metrics:error-log"]
+visibility = "internal"
+group = "Maintenance"
+description = "Inspect error-log metrics"
 run = [{ rhai = "{{ bundle.root }}/scripts/error-reporting.rhai" }]
 run_in = "host"
 
 [tasks."validate:error-reporting"]
+visibility = "internal"
+group = "Maintenance"
+description = "Validate error-reporting configuration"
 run = [{ rhai = "{{ bundle.root }}/scripts/error-reporting.rhai" }]
 run_in = "host"
