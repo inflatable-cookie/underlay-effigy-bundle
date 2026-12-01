@@ -227,10 +227,11 @@ run = [
 {% set hybrid_default = inputs.profiles.enabled and inputs.profiles.dev == "hybrid" %}
 # Managed panes enter the guest through ordinary task selectors. Resolve bundle
 # paths there so setup and the release server use the mounted Git bundle.
+{% set ui_setup_args %}"{{ inputs.dirs.front or '' }}" "{{ inputs.dirs.admin or '' }}" "{{ inputs.dirs.client or '' }}" "{{ inputs.dirs.ui or '' }}" "{% if inputs.sources.siblings %}{{ inputs.sources.underlay or '../underlay' }}{% endif %}" "{% if inputs.sources.siblings %}{{ inputs.sources.poodle or '../poodle' }}{% endif %}"{% endset %}
 {% set container_ui = [("front", inputs.dirs.front or "app-front", inputs.front_port, 6, 1), ("admin", inputs.dirs.admin or "app-admin", inputs.admin_port, 5, 2)] %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
 visibility = "internal"
-run = [{ rhai = "{{ bundle.root }}/scripts/dev/ui-setup.rhai" }]
+run = 'cd {repo} && exec sh "{{ bundle.root }}/scripts/dev/ui-setup.sh" {{ app[0] }} {{ ui_setup_args }}'
 
 [tasks."workspace:{{ app[0] }}:release"]
 visibility = "internal"
@@ -557,7 +558,7 @@ env = { {{ test_env }} }
 visibility = "internal"
 group = "Maintenance"
 description = "Prepare pinned sibling checkouts and JS dependencies for bootstrap"
-run = [{ rhai = "{{ bundle.root }}/scripts/dev/ui-setup.rhai" }]
+run = 'cd {repo} && exec sh "{{ bundle.root }}/scripts/dev/ui-setup.sh" deps:prepare {{ ui_setup_args }}'
 run_in = "host"
 
 {% endif %}# Pinned sibling checkouts. `effigy bootstrap` clones each at its `rev` and

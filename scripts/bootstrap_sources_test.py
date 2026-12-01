@@ -235,7 +235,7 @@ class BootstrapSourcesTest(unittest.TestCase):
         for pane in ("front", "admin"):
             setup = f"workspace:{pane}:prepare"
             serve = f"workspace:{pane}:release"
-            self.assertTrue(tasks[setup]["run"][0]["rhai"].endswith("/scripts/dev/ui-setup.rhai"))
+            self.assertIn("/scripts/dev/ui-setup.sh", tasks[setup]["run"])
             setup_run = run_effigy([setup], fx.consumer)
             self.assertEqual(setup_run.returncode, 0, setup_run.stdout + setup_run.stderr)
             self.assertIn(f"cd {{repo}}/apps/acme-{pane}", tasks[serve]["run"])
@@ -387,7 +387,7 @@ class BootstrapSourcesTest(unittest.TestCase):
             if selector not in ("secrets init", "container up --detach"):
                 self.assertIn(selector, eff["tasks"], f"setup selector `{selector}` has no task")
         self.assertIn("bootstrap-silo.rhai", json.dumps(eff["tasks"]["silo:reconcile"]))
-        self.assertIn("ui-setup.rhai", json.dumps(eff["tasks"]["deps:prepare"]))
+        self.assertIn("ui-setup.sh", json.dumps(eff["tasks"]["deps:prepare"]))
 
     # 8. The bundle raises its floor to v0.15.0. A released v0.14.x binary must
     # refuse the bundle. A +local development build satisfies floors by design,
