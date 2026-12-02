@@ -396,20 +396,21 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assertIn("bootstrap-silo.rhai", json.dumps(eff["tasks"]["silo:reconcile"]))
         self.assertIn("ui-setup.sh", json.dumps(eff["tasks"]["deps:prepare"]))
 
-    # 8. The bundle raises its floor to v0.15.0. A released v0.14.x binary must
-    # refuse the bundle. A +local development build satisfies floors by design,
-    # so it cannot exercise the refusal; EFFIGY_V014_BIN names a released binary.
-    def test_version_floor_is_declared_and_v014_refuses(self) -> None:
+    # 8. An explicit bundle source reports the required version on v0.16.0.
+    def test_version_floor_is_declared_and_v016_refuses(self) -> None:
         export = (BUNDLE / "export.toml").read_text(encoding="utf-8")
-        self.assertIn('minimum_effigy_version = "0.15.0"', export)
+        self.assertIn('minimum_effigy_version = "0.17.0"', export)
         self.assertIn('extend = ["secrets"]', export)
-        legacy = os.environ.get("EFFIGY_V014_BIN")
+        legacy = os.environ.get("EFFIGY_V016_BIN")
         if not legacy:
-            self.skipTest("set EFFIGY_V014_BIN to a released v0.14.x effigy to prove the refusal")
+            self.skipTest("set EFFIGY_V016_BIN to published Effigy v0.16.0")
         fx = self.fixture()
         proc = subprocess.run([legacy, "--repo", str(fx.consumer), "config", "--inspect"],
                               cwd=fx.consumer, capture_output=True, text=True, timeout=180, check=False)
-        self.assertNotEqual(proc.returncode, 0, "v0.14.x accepted a v0.15 bundle")
+        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.17.0 bundle")
+        output = proc.stdout + proc.stderr
+        self.assertIn("0.17.0", output)
+        self.assertIn("0.16.0", output)
 
     # 9. One run of deps:prepare in a fixture with no package manifests: compiles and dispatches.
     def test_deps_prepare_helper_dispatches(self) -> None:

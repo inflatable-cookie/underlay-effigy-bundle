@@ -232,12 +232,9 @@ nerdctl compose bindings (#282) and root-owned gateway verification of user
 listeners (#285); it is qualification evidence, not the current admission
 test. This replaced the earlier exact-source admission.
 
-The bundle declares `minimum_effigy_version = "0.15.0"`, the unreleased 0.15
-candidate, for the capability it actually needs: a managed host listener that
-reserves the loopback port and passes it to the task as `HOST`/`PORT`, with no
-adapter report. An older Effigy refuses the bundle at parse. A released 0.14.x
-is exercised by `proof:bootstrap-sources` when `EFFIGY_V014_BIN` names one;
-that check never fabricates a release or build attestation for 0.15.
+Container release depends on Effigy's private-gateway readiness probes and
+managed exec cleanup for stack handover. The bundle's version floor and
+compatibility tags follow the [release contract](release.md).
 
 ### What the bundle does and does not own
 

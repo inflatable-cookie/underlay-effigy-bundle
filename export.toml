@@ -1,5 +1,5 @@
 [manifest]
-minimum_effigy_version = "0.15.0"
+minimum_effigy_version = "0.17.0"
 extend = ["secrets"]
 
 {% set resolved_project_name = inputs.project_name or inputs.workspace_subdir ~ "-" ~ bundle.name %}

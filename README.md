@@ -17,10 +17,8 @@ databases = ["acme", "acme_test"]
 When `project_name` is omitted, the bundle derives one from
 `<workspace_subdir>-underlay`, for example `acme-underlay`.
 
-The bundle declares Effigy `>= 0.15.0` (`minimum_effigy_version`), the
-unreleased 0.15 candidate, for native managed host listeners: Effigy reserves
-the loopback port and passes it to the task as `HOST`/`PORT`. A released 0.14.x
-refuses the bundle.
+Use Effigy 0.17.0 or later for the current bundle. For the behavior on older
+Effigy versions, see the [bundle release contract](docs/knowledge/contracts/release.md).
 
 ## Inputs
 
