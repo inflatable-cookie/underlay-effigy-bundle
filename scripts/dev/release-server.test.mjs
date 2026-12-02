@@ -102,24 +102,29 @@ test("managedContext requires only bind and profile URLs, not listener report en
 });
 
 
-test("runs the consumer Vite CLI in watch mode and serves each settled output", async (t) => {
+test("polls container source changes through the full Vite builder and serves settled output", async (t) => {
   const root = buildDir({
     "package.json": "{}",
     "scripts/generate-public-config.ts": "export {};",
-    "node_modules/vite/package.json": '{"type":"module","exports":{"./package.json":"./package.json"}}',
-    "node_modules/vite/bin/vite.js": `
+    "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
+    "node_modules/vite/index.js": `
       import assert from "node:assert/strict";
       import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-      assert.deepEqual(process.argv.slice(2, 6), ["build", "--watch", "--mode", "production"]);
-      mkdirSync("build", { recursive: true });
-      writeFileSync("build/200.html", "first build");
-      const poll = setInterval(() => {
-        if (existsSync("refresh")) {
-          clearInterval(poll);
-          writeFileSync("build/200.html", "updated build");
-        }
-      }, 50);
-      setInterval(() => {}, 60_000);
+      export function createBuilder(config) {
+        assert.equal(config.mode, "production");
+        assert.equal(config.build.watch.chokidar.usePolling, true);
+        return { buildApp() {
+          mkdirSync("build", { recursive: true });
+          writeFileSync("build/200.html", "first build");
+          const poll = setInterval(() => {
+            if (existsSync("refresh")) {
+              clearInterval(poll);
+              writeFileSync("build/200.html", "updated build");
+            }
+          }, 50);
+          setInterval(() => {}, 60_000);
+        } };
+      }
     `,
   });
   const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));

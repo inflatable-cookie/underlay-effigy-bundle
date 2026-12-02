@@ -208,9 +208,10 @@ binary and initialize the API workspace toolchain under a shared lock. They
 release the lock before starting the workloads. Container sessions allow up
 to 15 minutes for cold-build readiness. Hybrid panes use the host toolchain.
 
-The release server starts the consumer's Vite CLI with `build --watch` so
-SvelteKit's full app build runs. It waits for the adapter output to settle,
-then serves the output with no Vite
+The release server runs Vite's full app builder in watch mode. Container
+release builds poll source files so edits on the host reach the guest watcher.
+Hybrid release keeps the consumer’s watcher settings. The server waits for
+the adapter output to settle, then serves it with no Vite
 middleware, no HMR and no dev-mode SSR. adapter-static apps are served from
 `build/` with the app's SPA fallback and immutable caching for
 `/_app/immutable/`. adapter-node apps run `build/index.js` as a child behind

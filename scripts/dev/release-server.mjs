@@ -14,10 +14,9 @@
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, request } from "node:http";
-import { createRequire } from "node:module";
 import { connect, createServer as createNetServer } from "node:net";
-import { dirname, extname, join, normalize, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   generatePublicConfig,
@@ -243,12 +242,9 @@ function watchAdapterOutput(kind, onBuilt) {
   };
 }
 
-/** The CLI runs SvelteKit's full app builder in watch mode. */
-function watchBuild(cwd) {
-  const requireFromConsumer = createRequire(pathToFileURL(join(cwd, "package.json")));
-  const vite = join(dirname(requireFromConsumer.resolve("vite/package.json")), "bin", "vite.js");
-  const config = resolve(process.env.EFFIGY_PROFILE_VITE_CONFIG || "vite.config.ts");
-  return spawn(process.execPath, [vite, "build", "--watch", "--mode", "production", "--config", config], {
+function watchBuild(cwd, polling) {
+  const script = fileURLToPath(new URL("./release-build.mjs", import.meta.url));
+  return spawn(process.execPath, [script, ...(polling ? ["--poll"] : [])], {
     cwd,
     stdio: "inherit",
   });
@@ -305,7 +301,7 @@ async function main() {
     kind = builtKind;
     log(`serving ${builtKind} build`);
   });
-  const watcher = watchBuild(cwd);
+  const watcher = watchBuild(cwd, !managed);
   const exited = new Promise((_, reject) => {
     watcher.once("error", reject);
     watcher.once("exit", (code, signal) => reject(new Error(`Vite exited (${signal || code})`)));
