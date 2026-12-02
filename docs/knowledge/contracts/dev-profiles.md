@@ -199,12 +199,19 @@ run as in their dev twins.
   `dev:hybrid:release` is the TUI (quitting stops the profile);
   `dev:hybrid:release:up`, `:status`, `:logs` and `:down` operate it detached.
 - `dev:container:release`: the container session with front and admin running
-  the release server inside the workspace container on the usual ports. The
-  container reaches the script through the repo's bundle cache, so it needs a
-  git or OCI bundle source, not a local path bundle.
+  the release server inside the workspace container on the usual ports. Guest
+  tasks resolve the script from the materialized Git or OCI bundle. UI setup
+  runs in the guest so it hydrates the container's dependency volumes.
 
-The release server builds with `vite build` in watch mode, waits for the
-SvelteKit adapter to finish writing, then serves the output with no Vite
+The container API and jobs panes provision a checksum-verified Linux Oxide
+binary and initialize the API workspace toolchain under a shared lock. They
+release the lock before starting the workloads. Container sessions allow up
+to 15 minutes for cold-build readiness. Hybrid panes use the host toolchain.
+
+The release server runs Vite's full app builder in watch mode. Container
+release builds poll source files so edits on the host reach the guest watcher.
+Hybrid release keeps the consumer’s watcher settings. The server waits for
+the adapter output to settle, then serves it with no Vite
 middleware, no HMR and no dev-mode SSR. adapter-static apps are served from
 `build/` with the app's SPA fallback and immutable caching for
 `/_app/immutable/`. adapter-node apps run `build/index.js` as a child behind
@@ -225,12 +232,9 @@ nerdctl compose bindings (#282) and root-owned gateway verification of user
 listeners (#285); it is qualification evidence, not the current admission
 test. This replaced the earlier exact-source admission.
 
-The bundle declares `minimum_effigy_version = "0.15.0"`, the unreleased 0.15
-candidate, for the capability it actually needs: a managed host listener that
-reserves the loopback port and passes it to the task as `HOST`/`PORT`, with no
-adapter report. An older Effigy refuses the bundle at parse. A released 0.14.x
-is exercised by `proof:bootstrap-sources` when `EFFIGY_V014_BIN` names one;
-that check never fabricates a release or build attestation for 0.15.
+Container release depends on Effigy's private-gateway readiness probes and
+managed exec cleanup for stack handover. The bundle's version floor and
+compatibility tags follow the [release contract](release.md).
 
 ### What the bundle does and does not own
 

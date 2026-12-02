@@ -224,6 +224,41 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assert_no_retired(eff)
         self.assert_plan(fx, JS_ROOT_SETUP)
 
+    def test_container_release_resolves_setup_and_bundle_assets_in_the_guest(self) -> None:
+        fx = self.fixture(inputs={
+            "profiles.enabled": True, "profiles.dev": "hybrid",
+            "sources.siblings": False,
+            "dirs.front": "apps/acme-front", "dirs.admin": "apps/acme-admin",
+            "dirs.api": "apps/acme-api", "catalogs.api": "acme-api",
+        })
+        tasks = fx.effective()["tasks"]
+        for pane in ("front", "admin"):
+            setup = f"workspace:{pane}:prepare"
+            serve = f"workspace:{pane}:release"
+            self.assertEqual(tasks[setup]["run_in"], "either")
+            self.assertEqual(tasks[serve]["run_in"], "either")
+            self.assertIn("/scripts/dev/ui-setup.sh", tasks[setup]["run"])
+            setup_run = run_effigy([setup], fx.consumer)
+            self.assertEqual(setup_run.returncode, 0, setup_run.stdout + setup_run.stderr)
+            self.assertIn(f"cd {{repo}}/apps/acme-{pane}", tasks[serve]["run"])
+            self.assertIn("/scripts/dev/release-server.mjs", tasks[serve]["run"])
+            self.assertNotIn(".effigy/cache/bundles", tasks[serve]["run"])
+            release = next(entry for entry in tasks["dev:container:release"]["concurrent"] if entry["name"] == pane)
+            self.assertEqual(release["run"], f"effigy {serve}")
+            for profile in ("dev:container", "dev:container:release"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
+                self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
+        for pane in ("api", "jobs"):
+            selector = f"workspace:rust:{pane}"
+            self.assertEqual(tasks[selector]["run_in"], "either")
+            command = tasks[selector]["run"]
+            self.assertIn("/scripts/dev/guest-oxide.sh", command)
+            self.assertTrue(command.endswith(f' "apps/acme-api" "acme-api/{pane}"'), command)
+            for profile in ("dev:container", "dev:container:release"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
+                self.assertEqual(entry["run"], f"effigy {selector}")
+                self.assertEqual(tasks[profile]["health_wait_timeout_secs"], 900)
+
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the
     # rendered command keeps profile_env.py, the owning task, secrets and the
@@ -359,22 +394,23 @@ class BootstrapSourcesTest(unittest.TestCase):
             if selector not in ("secrets init", "container up --detach"):
                 self.assertIn(selector, eff["tasks"], f"setup selector `{selector}` has no task")
         self.assertIn("bootstrap-silo.rhai", json.dumps(eff["tasks"]["silo:reconcile"]))
-        self.assertIn("ui-setup.rhai", json.dumps(eff["tasks"]["deps:prepare"]))
+        self.assertIn("ui-setup.sh", json.dumps(eff["tasks"]["deps:prepare"]))
 
-    # 8. The bundle raises its floor to v0.15.0. A released v0.14.x binary must
-    # refuse the bundle. A +local development build satisfies floors by design,
-    # so it cannot exercise the refusal; EFFIGY_V014_BIN names a released binary.
-    def test_version_floor_is_declared_and_v014_refuses(self) -> None:
+    # 8. An explicit bundle source reports the required version on v0.16.0.
+    def test_version_floor_is_declared_and_v016_refuses(self) -> None:
         export = (BUNDLE / "export.toml").read_text(encoding="utf-8")
-        self.assertIn('minimum_effigy_version = "0.15.0"', export)
+        self.assertIn('minimum_effigy_version = "0.17.0"', export)
         self.assertIn('extend = ["secrets"]', export)
-        legacy = os.environ.get("EFFIGY_V014_BIN")
+        legacy = os.environ.get("EFFIGY_V016_BIN")
         if not legacy:
-            self.skipTest("set EFFIGY_V014_BIN to a released v0.14.x effigy to prove the refusal")
+            self.skipTest("set EFFIGY_V016_BIN to published Effigy v0.16.0")
         fx = self.fixture()
         proc = subprocess.run([legacy, "--repo", str(fx.consumer), "config", "--inspect"],
                               cwd=fx.consumer, capture_output=True, text=True, timeout=180, check=False)
-        self.assertNotEqual(proc.returncode, 0, "v0.14.x accepted a v0.15 bundle")
+        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.17.0 bundle")
+        output = proc.stdout + proc.stderr
+        self.assertIn("0.17.0", output)
+        self.assertIn("0.16.0", output)
 
     # 9. One run of deps:prepare in a fixture with no package manifests: compiles and dispatches.
     def test_deps_prepare_helper_dispatches(self) -> None:

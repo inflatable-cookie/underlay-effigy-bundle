@@ -1,9 +1,8 @@
 # Agent Instructions For Underlay Effigy Bundle
 
 A Git-hosted Effigy bundle for the Underlay-style Rust + Bun workspace stack.
-Consumers reference it by Git URL with no pinned ref, so **every merge to
-`main` reaches every consumer on their next Effigy run**. Treat each merge as
-a release.
+Consumers track the bundle by Git URL. Treat each merge to `main` as a release
+and follow the compatibility tag policy in the release contract.
 
 ## Where things live
 

@@ -14,10 +14,9 @@
 import { spawn } from "node:child_process";
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, request } from "node:http";
-import { createRequire } from "node:module";
 import { connect, createServer as createNetServer } from "node:net";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   generatePublicConfig,
@@ -28,7 +27,6 @@ import {
 
 const BUILD_DIR = resolve(process.env.EFFIGY_RELEASE_BUILD_DIR || "build");
 const FALLBACKS = ["200.html", "index.html", "404.html"];
-const WATCH_IGNORED = ["**/.svelte-kit/**", "**/build/**", "**/node_modules/**", "**/.effigy/**", "**/*.generated.ts"];
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -210,48 +208,46 @@ function newestMtime(dir) {
   return newest;
 }
 
-/** The adapter writes after Vite reports the bundle done; wait for it to finish. */
-async function adapterOutput(kind, since, timeoutMs = 180_000) {
-  const marker = kind === "node" ? join(BUILD_DIR, "handler.js") : null;
-  const deadline = Date.now() + timeoutMs;
-  let previous = -1;
-  while (Date.now() < deadline) {
-    await new Promise((wait) => setTimeout(wait, 750));
-    if (!existsSync(BUILD_DIR) || (marker && !existsSync(marker))) continue;
-    const newest = newestMtime(BUILD_DIR);
-    if (newest >= since && newest === previous) return;
-    previous = newest;
-  }
-  throw new Error(`adapter output did not settle in ${BUILD_DIR}`);
+function adapterStamp(kind) {
+  if (!existsSync(BUILD_DIR)) return null;
+  const ready = kind === "node" ? existsSync(join(BUILD_DIR, "handler.js")) : resolveStatic(BUILD_DIR, "/");
+  return ready ? newestMtime(BUILD_DIR) : null;
 }
 
-/** Start `vite build` in watch mode; call onBuilt after every successful build. */
-async function watchBuild(cwd, onBuilt) {
-  const requireFromConsumer = createRequire(pathToFileURL(join(cwd, "package.json")));
-  const { build } = await import(pathToFileURL(requireFromConsumer.resolve("vite")).href);
-  const watcher = await build({
-    configFile: resolve(process.env.EFFIGY_PROFILE_VITE_CONFIG || "vite.config.ts"),
-    mode: "production",
-    build: { watch: { exclude: WATCH_IGNORED, chokidar: { ignored: WATCH_IGNORED } } },
-  });
-  let started = Date.now();
-  let failed = false;
-  watcher.on("event", (event) => {
-    if (event.code === "START") {
-      started = Date.now();
-      failed = false;
-      log("building...");
-    } else if (event.code === "BUNDLE_END") {
-      event.result?.close?.();
-    } else if (event.code === "ERROR") {
-      failed = true;
-      event.result?.close?.();
-      log(`build failed; still serving the previous build:\n${event.error?.message || event.error}`);
-    } else if (event.code === "END" && !failed) {
-      onBuilt(started);
+/** Publish only settled adapter output written after the watcher starts. */
+function watchAdapterOutput(kind, onBuilt) {
+  let published = adapterStamp(kind);
+  let previous = published;
+  let stopped = false;
+  let timer;
+  async function inspect() {
+    try {
+      const stamp = adapterStamp(kind);
+      if (stamp !== null && stamp === previous && stamp !== published) {
+        await onBuilt();
+        published = stamp;
+      }
+      previous = stamp;
+    } catch (error) {
+      // An adapter can remove and replace the output while it is being read.
+      if (error?.code !== "ENOENT") log(`could not serve the build: ${error?.message || error}`);
+    } finally {
+      if (!stopped) timer = setTimeout(inspect, 750);
     }
+  }
+  timer = setTimeout(inspect, 750);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+function watchBuild(cwd, polling) {
+  const script = fileURLToPath(new URL("./release-build.mjs", import.meta.url));
+  return spawn(process.execPath, [script, ...(polling ? ["--poll"] : [])], {
+    cwd,
+    stdio: "inherit",
   });
-  return watcher;
 }
 
 async function main() {
@@ -277,7 +273,6 @@ async function main() {
   const nodeApp = new NodeApp(nodeEnv);
   const builtKind = adapterKind(cwd);
   let kind = null;
-  let restarting = Promise.resolve();
 
   const server = createServer((req, res) => {
     if (!kind) {
@@ -301,27 +296,33 @@ async function main() {
   }
   log(`listening on ${address.address}:${address.port}; building ${cwd}`);
 
-  const watcher = await watchBuild(cwd, (started) => {
-    restarting = restarting.then(async () => {
-      try {
-        await adapterOutput(builtKind, started);
-        if (builtKind === "node") await nodeApp.restart();
-        kind = builtKind;
-        log(`serving ${builtKind} build (${Date.now() - started}ms)`);
-      } catch (error) {
-        log(`could not start the build: ${error?.message || error}`);
-      }
-    });
+  const stopWatching = watchAdapterOutput(builtKind, async () => {
+    if (builtKind === "node") await nodeApp.restart();
+    kind = builtKind;
+    log(`serving ${builtKind} build`);
   });
-
-  await untilSignal();
-  // Shutdown must settle quickly: the app first, then the socket, and the
-  // watcher only within a deadline (closing it mid-build can stall).
-  setTimeout(() => process.exit(0), 8_000).unref();
-  await nodeApp.stop();
-  server.closeAllConnections?.();
-  await new Promise((closed) => server.close(closed));
-  await Promise.race([watcher.close(), new Promise((wait) => setTimeout(wait, 3_000))]);
+  const watcher = watchBuild(cwd, !managed);
+  const exited = new Promise((_, reject) => {
+    watcher.once("error", reject);
+    watcher.once("exit", (code, signal) => reject(new Error(`Vite exited (${signal || code})`)));
+  });
+  try {
+    await Promise.race([untilSignal(), exited]);
+  } finally {
+    stopWatching();
+    // A watcher interrupted mid-build may take time to settle.
+    setTimeout(() => process.exit(0), 8_000).unref();
+    if (watcher.pid && watcher.exitCode === null && watcher.signalCode === null) {
+      const settled = new Promise((done) => watcher.once("exit", done));
+      watcher.kill("SIGTERM");
+      const deadline = setTimeout(() => watcher.kill("SIGKILL"), 3_000);
+      await settled;
+      clearTimeout(deadline);
+    }
+    await nodeApp.stop();
+    server.closeAllConnections?.();
+    await new Promise((closed) => server.close(closed));
+  }
   process.exit(0);
 }
 

@@ -1,7 +1,7 @@
 # Release
 
-There are no tags or versions. Consumers reference the bundle by Git URL with
-no pinned ref, so a merge to `main` is a release to every consumer at once.
+Consumers track the default branch by Git URL. Merging to `main` releases the
+bundle to consumers running a compatible Effigy version.
 
 ## Consumer ref policy
 
@@ -14,6 +14,15 @@ another upgrades, a `main` update causes a consumer regression, or reconstructin
 a CI or development environment requires an exact bundle commit. The reporting
 consumer's planner and the bundle owner collect the concrete evidence.
 
+With Effigy v0.16.0 and later, a floating Git source falls back to the newest
+compatible tag when the default branch's Effigy version bounds exclude the
+running binary. Upgrading Effigy re-evaluates the branch. Explicit Git tags
+and revisions keep their pins and report incompatible version bounds as errors.
+
+The current bundle requires Effigy v0.17.0. Effigy v0.16.0 falls back to the
+`v0.16.0` bundle tag. Effigy v0.15.x and older report an upgrade error when
+loading the floating bundle.
+
 Immutable commit-pin adoption requires separate planning: prove update and
 rollback in disposable consumer fixtures, inspect current consumer refs and
 affected child catalogs, and establish upgrade ownership before consumer changes.
@@ -21,13 +30,15 @@ The ruling preserves the shared rollback below.
 
 ## Steps
 
-1. Keep the change backward-compatible: new inputs get safe defaults. If it
-   needs a newer Effigy, raise `minimum_effigy_version` in `export.toml` in the
-   same change.
+1. Give new inputs safe defaults. When a change requires newer Effigy, raise
+   `minimum_effigy_version` in `export.toml` and publish an immutable version tag
+   on the previous compatible bundle commit before advancing `main`.
 2. Before merging, assemble it from a consumer: point a consumer checkout's
    `[bundle]` at the branch, run its container build and plan (for example
    `effigy container up`), and confirm that the stack starts and the default
-   inputs behave as before.
+   inputs behave as before. For a changed version floor, verify that the
+   previous published Effigy selects the baseline tag and the new published
+   Effigy selects the candidate on a floating ref.
 3. Update `README.md` for any new or changed input.
 4. Merge to `main`. Tell the consuming repositories' planners when the change
    needs action from them, such as an image rebuild.
@@ -45,7 +56,8 @@ The ruling preserves the shared rollback below.
 
 ## Roll back
 
-Revert the merge on `main`. Consumers pick up the revert on their next run.
+Revert the merge on `main`. Consumers tracking the branch pick up the revert
+when Effigy refreshes their bundle. Keep published compatibility tags fixed.
 Anything a consumer rebuilt, such as a workspace image, may need rebuilding
 again.
 

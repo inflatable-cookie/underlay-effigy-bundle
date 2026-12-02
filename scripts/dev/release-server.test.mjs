@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { managedContext } from "./managed-listener.mjs";
 import { adapterKind, resolveStatic } from "./release-server.mjs";
@@ -95,4 +99,58 @@ test("managedContext requires only bind and profile URLs, not listener report en
       else process.env[key] = value;
     }
   }
+});
+
+
+test("polls container source changes through the full Vite builder and serves settled output", async (t) => {
+  const root = buildDir({
+    "package.json": "{}",
+    "scripts/generate-public-config.ts": "export {};",
+    "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
+    "node_modules/vite/index.js": `
+      import assert from "node:assert/strict";
+      import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+      export function createBuilder(config) {
+        assert.equal(config.mode, "production");
+        assert.equal(config.build.watch.chokidar.usePolling, true);
+        return { buildApp() {
+          mkdirSync("build", { recursive: true });
+          writeFileSync("build/200.html", "first build");
+          const poll = setInterval(() => {
+            if (existsSync("refresh")) {
+              clearInterval(poll);
+              writeFileSync("build/200.html", "updated build");
+            }
+          }, 50);
+          setInterval(() => {}, 60_000);
+        } };
+      }
+    `,
+  });
+  const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));
+  const child = spawn(process.execPath, [script, "--host", "127.0.0.1", "--port", "0"], {
+    cwd: root, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  let log = "";
+  child.stdout.on("data", (chunk) => { log += chunk; });
+  child.stderr.on("data", (chunk) => { log += chunk; });
+  async function waitForBody(expected) {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && child.exitCode === null) {
+      const port = log.match(/listening on 127\.0\.0\.1:(\d+)/)?.[1];
+      if (port && await (await fetch(`http://127.0.0.1:${port}/`)).text() === expected) return;
+      await delay(75);
+    }
+    assert.fail(`never served ${expected}: ${log}`);
+  }
+  await waitForBody("first build");
+  writeFileSync(join(root, "refresh"), "");
+  await waitForBody("updated build");
 });
