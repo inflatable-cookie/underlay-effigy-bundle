@@ -515,10 +515,10 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assertIn("bootstrap-silo.rhai", json.dumps(eff["tasks"]["silo:reconcile"]))
         self.assertIn("ui-setup.sh", json.dumps(eff["tasks"]["deps:prepare"]))
 
-    # 8. An explicit bundle source reports the required version on v0.16.0.
+    # 8. An explicit bundle source reports the required version on v0.16.0 and v0.18.1.
     def test_version_floor_is_declared_and_v016_refuses(self) -> None:
         export = (BUNDLE / "export.toml").read_text(encoding="utf-8")
-        self.assertIn('minimum_effigy_version = "0.17.0"', export)
+        self.assertIn('minimum_effigy_version = "0.18.3"', export)
         self.assertIn('extend = ["secrets"]', export)
         legacy = os.environ.get("EFFIGY_V016_BIN")
         if not legacy:
@@ -526,9 +526,9 @@ class BootstrapSourcesTest(unittest.TestCase):
         fx = self.fixture()
         proc = subprocess.run([legacy, "--repo", str(fx.consumer), "config", "--inspect"],
                               cwd=fx.consumer, capture_output=True, text=True, timeout=180, check=False)
-        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.17.0 bundle")
+        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.18.3 bundle")
         output = proc.stdout + proc.stderr
-        self.assertIn("0.17.0", output)
+        self.assertIn("0.18.3", output)
         self.assertIn("0.16.0", output)
 
     # 9. One run of deps:prepare in a fixture with no package manifests: compiles and dispatches.

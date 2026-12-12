@@ -17,7 +17,7 @@ databases = ["acme", "acme_test"]
 When `project_name` is omitted, the bundle derives one from
 `<workspace_subdir>-underlay`, for example `acme-underlay`.
 
-Use Effigy 0.17.0 or later for the current bundle. For the behavior on older
+Use Effigy 0.18.3 or later for the current bundle. For the behavior on older
 Effigy versions, see the [bundle release contract](docs/knowledge/contracts/release.md).
 
 ## Inputs
@@ -44,7 +44,7 @@ Optional inputs:
   first entry of `databases`.
 - `checks.parallel` — `false` by default; see [Parallel checks](#parallel-checks).
 
-All three need Effigy 0.17.0, the current floor; none raises it.
+All three work on any Effigy that meets the current floor, 0.18.3.
 
 For consumers that use released Underlay and Poodle packages, opt out of
 sibling checkouts in the bundle inputs:
@@ -172,10 +172,9 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   no longer sees them.
 - The `front` and `admin` listeners of the hybrid and test profiles no longer
   declare `depends_on = ["api"]` (the release profile keeps it), and `jobs` is
-  declared after them. A failed API no longer withholds them, and on an Effigy
-  build that launches independent listeners together (main after 0.18.1,
-  `99120276d`) they start beside the API instead of after it; the stack is still
-  ready only when all listeners are.
+  declared after them. A failed API no longer withholds them, and Effigy 0.18.3
+  launches independent listeners together, so they start beside the API instead
+  of after it; the stack is still ready only when all listeners are.
 - `dev`, `dev:hybrid:session` and `dev:hybrid:release` pass their arguments to the
   managed run, and a plain `dev` with no terminal refuses with exit 2 instead of
   printing the plan.
@@ -223,11 +222,9 @@ and the `EFFIGY_PROFILE_*` names the bundle declares; it receives no
 (hybrid) is live: the full profile's API shares Effigy's `profile:api` task
 lock with the hybrid API and fails with exit 75 beside it. The stack's own
 `*.test` hostnames keep answering while `dev:test` starts and tears down its
-database only on an Effigy build that keeps sibling environments' gateway routes
-(Effigy main after 0.18.1, `99120276d`); older builds replace the checkout's
-route set, so the stack's hostnames stop resolving (its processes keep running)
-until `container hybrid up --detach` restores them. The Postgres-only profile
-still works there, which is why the Effigy floor does not move.
+database, because Effigy 0.18.3 keeps sibling environments' gateway routes
+(0.18.1 and older replace the checkout's route set, which is why the floor is
+0.18.3).
 
 ### Parallel checks
 

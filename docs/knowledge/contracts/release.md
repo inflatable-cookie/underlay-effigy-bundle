@@ -19,8 +19,11 @@ compatible tag when the default branch's Effigy version bounds exclude the
 running binary. Upgrading Effigy re-evaluates the branch. Explicit Git tags
 and revisions keep their pins and report incompatible version bounds as errors.
 
-The current bundle requires Effigy v0.17.0. Effigy v0.16.0 falls back to the
-`v0.16.0` bundle tag. Effigy v0.15.x and older report an upgrade error when
+The current bundle requires Effigy v0.18.3, the first published release with
+sibling-environment gateway routes, independent listener launch and Bun
+workspace drift resolution. Effigy v0.17.0 to v0.18.2 fall back to the
+`v0.17.0` bundle tag (the previous compatible `main`), and Effigy v0.16.0 falls
+back to the `v0.16.0` tag. Effigy v0.15.x and older report an upgrade error when
 loading the floating bundle.
 
 Immutable commit-pin adoption requires separate planning: prove update and
