@@ -187,11 +187,17 @@ description = "Run health checks across all workspace packages"
 run = [
 {% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/health" },
 {% endif %}  { task = "{{ sel_api }}/health" },
-  { task = "{{ sel_client }}/health" },
+{% if inputs.checks.parallel %}  { parallel = [
+      { task = "{{ sel_client }}/health" },
+{% if inputs.dirs.ui %}      { task = "{{ sel_ui }}/health" },
+{% endif %}      { task = "{{ sel_admin }}/health" },
+      { task = "{{ sel_front }}/health" },
+    ], concurrency = {{ 4 if inputs.dirs.ui else 3 }} },
+{% else %}  { task = "{{ sel_client }}/health" },
 {% if inputs.dirs.ui %}  { task = "{{ sel_ui }}/health" },
 {% endif %}  { task = "{{ sel_admin }}/health" },
   { task = "{{ sel_front }}/health" },
-]
+{% endif %}]
 
 # Re-run the bucket and CORS bootstrap against a running stack. Shares the
 # bootstrap script so both paths name the same bucket.
@@ -208,18 +214,29 @@ run = [
 {% if inputs.sources.siblings %}  { task = "underlay/validate" },
 {% endif %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/validate" },
 {% endif %}  { task = "{{ sel_api }}/validate" },
-  { task = "{{ sel_client }}/validate" },
+{% if inputs.checks.parallel %}  { parallel = [
+      { task = "{{ sel_client }}/validate" },
+{% if inputs.dirs.ui %}      { task = "{{ sel_ui }}/validate" },
+{% endif %}      { task = "{{ sel_admin }}/validate" },
+      { task = "{{ sel_front }}/validate" },
+    ], concurrency = {{ 4 if inputs.dirs.ui else 3 }} },
+{% else %}  { task = "{{ sel_client }}/validate" },
 {% if inputs.dirs.ui %}  { task = "{{ sel_ui }}/validate" },
 {% endif %}  { task = "{{ sel_admin }}/validate" },
   { task = "{{ sel_front }}/validate" },
-]
+{% endif %}]
 
+# With `checks.parallel`, each JavaScript package's `validate` runs its
+# `health` checks too, so `qa` runs them once, through `validate`, instead of
+# once for `health` and again for `validate`. Standalone `health` stays complete.
 [tasks.qa]
 group = "Validation"
 description = "Run full health, validation, and docs QA checks"
 run = [
-  { task = "health" },
-  { task = "validate" },
+{% if inputs.checks.parallel %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/health" },
+{% endif %}  { task = "{{ sel_api }}/health" },
+{% else %}  { task = "health" },
+{% endif %}  { task = "validate" },
 {% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/qa:docs" },
   { task = "{{ sel_docs }}/qa:northstar" },
 {% endif %}]
@@ -302,7 +319,8 @@ concurrent = [
 {% set front_domain = route_domain(profile_host, inputs.routes.front, "") %}
 {% set admin_domain = route_domain(profile_host, inputs.routes.admin, "admin") %}
 {% set s3_domain = route_domain(profile_host, inputs.routes.s3, "s3") %}
-{% set profile_env %}ENVIRONMENT = "effigy", EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_BUCKET = "{{ media_bucket }}", EFFIGY_PROFILE_API_DECLARED = "{{ api_domain }}", EFFIGY_PROFILE_FRONT_DECLARED = "{{ front_domain }}", EFFIGY_PROFILE_ADMIN_DECLARED = "{{ admin_domain }}", EFFIGY_PROFILE_S3_DECLARED = "{{ s3_domain }}"{% endset %}
+{% set profile_database = (inputs.profiles.test_database or inputs.databases|first) if container == "test" else inputs.databases|first %}
+{% set profile_env %}ENVIRONMENT = "effigy", EFFIGY_PROFILE_DATABASE = "{{ profile_database }}", EFFIGY_PROFILE_BUCKET = "{{ media_bucket }}", EFFIGY_PROFILE_API_DECLARED = "{{ api_domain }}", EFFIGY_PROFILE_FRONT_DECLARED = "{{ front_domain }}", EFFIGY_PROFILE_ADMIN_DECLARED = "{{ admin_domain }}", EFFIGY_PROFILE_S3_DECLARED = "{{ s3_domain }}"{% endset %}
 
 [containers.{{ container }}]
 startup = "detached"
@@ -379,8 +397,8 @@ name = "{{ app[0] }}"
 run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" exec --self {{ app[0] }} {{ container }} -- bun "{{ bundle.root }}/scripts/dev/{% if container == "hybrid-release" %}release-server.mjs{% else %}managed-vite-listener.mjs{% endif %}"'
 cwd = "{{ app[1] }}"
 restart = "on-failure"
-depends_on = ["api"]
-env = { {{ profile_env }} }
+{% if container == "hybrid-release" %}depends_on = ["api"]
+{% endif %}env = { {{ profile_env }} }
 
 [containers.{{ container }}.host_processes.listener]
 bind = "127.0.0.1:0"
@@ -396,9 +414,27 @@ domain = "{{ app[2] }}"
 tls = true
 {% endfor %}
 {% endfor %}
+{% if inputs.profiles.test_services == "postgres" %}
+# Postgres alone, for `dev:test` suites that need only the database. It has no
+# `data_from`, so its volumes belong to this environment and `dev:test` may
+# wipe them; nothing here reaches the dev stack's data.
+[containers.test-db]
+startup = "detached"
+project_name = "{{ resolved_project_name }}-test-db"
+primary_service = "postgres"
+working_dir = "/tmp"
+
+[containers.test-db.services.postgres]
+catalog = "postgres"
+database = "{{ inputs.profiles.test_database or inputs.databases|first }}"
+databases = [{% for database in inputs.databases %}"{{ database }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+
+[containers.test-db.dns]
+base_domain = "test-db.{{ inputs.host }}"
+{% endif %}
 {% set hybrid_env %}EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_BUCKET = "{{ media_bucket }}", EFFIGY_PROFILE_API_DECLARED = "{{ route_domain(inputs.host, inputs.routes.api, 'api') }}", EFFIGY_PROFILE_FRONT_DECLARED = "{{ route_domain(inputs.host, inputs.routes.front, '') }}", EFFIGY_PROFILE_ADMIN_DECLARED = "{{ route_domain(inputs.host, inputs.routes.admin, 'admin') }}", EFFIGY_PROFILE_S3_DECLARED = "{{ route_domain(inputs.host, inputs.routes.s3, 's3') }}"{% endset %}
 {% set test_host = "test." ~ inputs.host %}
-{% set test_env %}EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_BUCKET = "{{ media_bucket }}", EFFIGY_PROFILE_API_DECLARED = "{{ route_domain(test_host, inputs.routes.api, 'api') }}", EFFIGY_PROFILE_FRONT_DECLARED = "{{ route_domain(test_host, inputs.routes.front, '') }}", EFFIGY_PROFILE_ADMIN_DECLARED = "{{ route_domain(test_host, inputs.routes.admin, 'admin') }}", EFFIGY_PROFILE_S3_DECLARED = "{{ route_domain(test_host, inputs.routes.s3, 's3') }}"{% endset %}
+{% set test_env %}EFFIGY_PROFILE_DATABASE = "{{ inputs.profiles.test_database or inputs.databases|first }}", EFFIGY_PROFILE_BUCKET = "{{ media_bucket }}", EFFIGY_PROFILE_API_DECLARED = "{{ route_domain(test_host, inputs.routes.api, 'api') }}", EFFIGY_PROFILE_FRONT_DECLARED = "{{ route_domain(test_host, inputs.routes.front, '') }}", EFFIGY_PROFILE_ADMIN_DECLARED = "{{ route_domain(test_host, inputs.routes.admin, 'admin') }}", EFFIGY_PROFILE_S3_DECLARED = "{{ route_domain(test_host, inputs.routes.s3, 's3') }}"{% endset %}
 
 # Host processes carry no vault secrets of their own, and task secrets do
 # not reach composed child tasks; run the API as a nested command instead.
@@ -443,8 +479,8 @@ run_in = "host"
 
 [tasks."dev:hybrid:down"]
 group = "Development"
-description = "Stop the hybrid profile containers and host listeners"
-run = [{ task = "container hybrid down" }]
+description = "Stop the hybrid session (including a detached one), its containers and host listeners"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui stop'
 run_in = "host"
 
 # Run a host command against the running hybrid profile's services, e.g.
@@ -476,8 +512,8 @@ concurrent = [
 
 [tasks."dev:hybrid:session"]
 group = "Development"
-description = "Start the interactive hybrid development TUI session"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui'
+description = "Start the hybrid development session: a TUI, or --headless to follow it as text, or --detach to leave it running (stop with `stop`)"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui {args}'
 run_in = "host"
 
 # Hybrid with front and admin served from production builds: no Vite dev
@@ -485,8 +521,8 @@ run_in = "host"
 # Shares the container profile's data like `hybrid`, and takes over from it.
 [tasks."dev:hybrid:release"]
 group = "Development"
-description = "Start the interactive hybrid TUI serving production UI builds"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid-release --tui dev:hybrid:release:tui'
+description = "Start the hybrid TUI serving production UI builds (--headless, --detach and stop as for dev:hybrid:session)"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid-release --tui dev:hybrid:release:tui {args}'
 run_in = "host"
 
 [tasks."dev:hybrid:release:tui"]
@@ -529,29 +565,33 @@ run_in = "host"
 
 [tasks."dev:hybrid:release:down"]
 group = "Development"
-description = "Stop the hybrid-release profile"
-run = [{ task = "container hybrid-release down" }]
+description = "Stop the hybrid-release session (including a detached one) and its profile"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid-release --tui dev:hybrid:release:tui stop'
 run_in = "host"
 
 {% if hybrid_default %}
 [tasks.dev]
 group = "Development"
-description = "Start the default local development session"
-run = [{ task = "dev:hybrid:session" }]
+description = "Start the default local development session (--headless, --detach, and `dev stop`, `dev status`, `dev logs`)"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui {args}'
 run_in = "host"
 
 [tasks."dev:down"]
 group = "Development"
-description = "Stop the default local development session"
+description = "Stop the default local development session, including a detached one"
 run = [{ task = "dev:hybrid:down" }]
 run_in = "host"
 {% endif %}
 
-# Fresh data, one configured selector, then teardown. Never implies qa.
+# Emptied test storage, one configured selector, then teardown. Never implies qa.
+# With `profiles.test_services = "postgres"` the stack is the Postgres-only
+# `test-db` container: no listeners, mail, object store or DbGate, and no
+# bucket to bootstrap.
+{% set test_container = "test-db" if inputs.profiles.test_services == "postgres" else "test" %}
 [tasks."dev:test"]
 group = "Validation"
-description = "Run the configured test task against a fresh disposable test stack"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" test test --task "{{ inputs.profiles.test_task }}" --timeout {{ inputs.profiles.test_timeout_secs }}'
+description = "Run the configured test task against a freshly emptied disposable test stack"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" test {{ test_container }} --task "{{ inputs.profiles.test_task }}" --timeout {{ inputs.profiles.test_timeout_secs }}{% if test_container == "test-db" %} --database-only{% endif %}'
 run_in = "host"
 secrets = "required"
 env = { {{ test_env }} }

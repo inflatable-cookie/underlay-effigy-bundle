@@ -9,8 +9,8 @@ profile's object store, and runs the bounded `dev:test` cycle.
 
     profile_env.py exec <container> [--self ROLE] -- COMMAND...
     profile_env.py bootstrap <container>
-    profile_env.py test <container> --task SELECTOR --timeout SECS
-    profile_env.py dev <container> --tui SELECTOR
+    profile_env.py test <container> --task SELECTOR --timeout SECS [--database-only]
+    profile_env.py dev <container> --tui SELECTOR [--headless | --detach | stop | status | logs ...]
     profile_env.py session <container> --start SELECTOR
     profile_env.py follow <container> <process>
 """
@@ -39,6 +39,10 @@ POSTGRES_PORT = 5432
 SMTP_PORT = 1025
 S3_PORT = 9000
 SERVICE_WAIT_SECS = 120
+# Containers whose storage exists only for `dev:test`: the bundle declares them
+# with no `data_from`, so their volumes are named for the test environment and
+# belong to nothing else. Only these may be wiped.
+TEST_CONTAINERS = ("test", "test-db")
 
 
 class ProfileError(RuntimeError):
@@ -284,13 +288,31 @@ def gateway_ca_file(env: dict[str, str], mkcert_caroot=None) -> str | None:
     return str(candidate) if candidate is not None and candidate.is_file() else None
 
 
+def database_environment(status: dict, database: str) -> dict[str, str]:
+    """The only variable a Postgres-only profile can supply: the database URL.
+
+    A database-only profile publishes no HTTP routes, mail or object store, so
+    nothing else in the app environment has a source.
+    """
+    return {
+        "DATABASE_URL": (
+            f"postgres://{DATABASE_USER}:{DATABASE_PASSWORD}"
+            f"@127.0.0.1:{published_port(status, 'postgres', POSTGRES_PORT)}/{database}"
+        )
+    }
+
+
 def resolved_environment(
-    repo: Path, container: str, env: dict[str, str], wait: bool = False
+    repo: Path, container: str, env: dict[str, str], wait: bool = False, database_only: bool = False
 ) -> dict[str, str]:
     database = env.get("EFFIGY_PROFILE_DATABASE")
     if not database:
         raise ProfileError("EFFIGY_PROFILE_DATABASE is not set by the bundle")
     status = status_report(repo, container)
+    if database_only:
+        if wait:
+            wait_for_services(status, probes={"postgres": SERVICE_PROBES["postgres"]})
+        return database_environment(status, database)
     if wait:
         wait_for_services(status)
     values = app_environment(hosts_report(repo, container), status, declared_domains(env), database)
@@ -345,19 +367,35 @@ def bootstrap(repo: Path, container: str, env: dict[str, str]) -> None:
     print(f"[ok] {container}: bucket {bucket} ready for {', '.join(origins)}")
 
 
-def run_test(repo: Path, container: str, task: str, timeout: int, env: dict[str, str]) -> int:
+def run_test(
+    repo: Path, container: str, task: str, timeout: int, env: dict[str, str], database_only: bool = False
+) -> int:
+    """Wipe, start and tear down a disposable test profile around one selector.
+
+    The profile's storage is disposable and owned by the test environment, so
+    each run begins with its persistent volumes removed: a plain `reset` keeps
+    them, which would hand a run the previous run's rows. A database-only
+    profile starts Postgres alone and has no object store to bootstrap.
+    """
     if not task:
         raise ProfileError(
             "set the bundle input `profiles.test_task` to the selector dev:test should run"
         )
-    steps = (("reset", ("container", container, "reset")), ("up", ("container", container, "up", "--detach")))
+    if container not in TEST_CONTAINERS:
+        raise ProfileError(f"refusing to wipe `{container}`: only {', '.join(TEST_CONTAINERS)} are disposable")
+    steps = (
+        ("reset", ("container", container, "reset", "--wipe-data", "--yes")),
+        ("up", ("container", container, "up", "--detach")),
+    )
     try:
         for name, args in steps:
             result = effigy(repo, *args, timeout=1800)
             if result.returncode != 0:
                 raise ProfileError(f"dev:test {name} failed:\n{result.stderr.strip() or result.stdout.strip()}")
-        bootstrap(repo, container, env)
-        child_env = {**nested_environment(), **resolved_environment(repo, container, env)}
+        if not database_only:
+            bootstrap(repo, container, env)
+        values = resolved_environment(repo, container, env, wait=database_only, database_only=database_only)
+        child_env = {**nested_environment(), **values}
         try:
             return subprocess.run(
                 ["effigy", "--repo", str(repo), task], env=child_env, timeout=timeout, check=False
@@ -371,20 +409,55 @@ def run_test(repo: Path, container: str, task: str, timeout: int, env: dict[str,
             print(f"dev:test: teardown needs attention:\n{down.stderr.strip()}", file=sys.stderr)
 
 
-def run_dev(repo: Path, container: str, tui: str) -> int:
+FRONT_ENDS = ("--headless", "--detach")
+RUN_CONTROLS = ("status", "logs", "stop")
+DOWN_ATTEMPTS = 3
+
+
+def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -> int:
     """Run the TUI, then always stop the profile in the foreground.
 
     The TUI gives its children a short grace period on quit, too short for a
     stack teardown, so the stop belongs to the caller once the TUI is gone.
     A closed terminal (SIGHUP) or SIGTERM still reaches the stop, silently.
+
+    `extra` is whatever followed `effigy dev`. `--headless` follows the same
+    run as text and stops the stack when it ends, like the TUI. `--detach`
+    leaves the stack running and returns once the run has started; `stop`
+    ends it. `status` and `logs` read the run. Each goes to the managed
+    selector unchanged, so Effigy keeps its own refusal for a plain run with
+    no terminal.
     """
-    unlocked = ensure_vault_unlocked(repo)
-    if unlocked != 0:
-        return unlocked
+    front_ends = [arg for arg in extra if arg in FRONT_ENDS]
+    controls = [arg for arg in extra if arg in RUN_CONTROLS]
+    if len(front_ends) > 1 or (front_ends and controls):
+        raise ProfileError("use one of --headless, --detach, status, logs or stop")
+    if controls:
+        return run_control(repo, container, tui, controls[0], extra)
+    if front_ends == ["--detach"]:
+        return run_detached(repo, container, tui, extra)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    headless = bool(front_ends) or os.environ.get("EFFIGY_MANAGED_HEADLESS", "").lower() in ("1", "true")
+    if not interactive and not headless:
+        # Refuse here, before anything starts: a TUI run with no terminal has
+        # nothing to show, and the stop below would take down a stack that
+        # something else may be using.
+        print(
+            f"dev: `{tui}` needs an interactive terminal; use `--headless` to follow the run "
+            "as text or `--detach` to start it in the background",
+            file=sys.stderr,
+        )
+        return 2
+    # With no terminal Effigy resolves the vault itself or refuses naming the
+    # fix; an unlock prompt here could only fail.
+    if interactive:
+        unlocked = ensure_vault_unlocked(repo)
+        if unlocked != 0:
+            return unlocked
     hung_up = []
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, lambda *_: hung_up.append(True))
-    child = subprocess.Popen(["effigy", "--repo", str(repo), tui], env=nested_environment())
+    child = subprocess.Popen(["effigy", "--repo", str(repo), tui, *extra], env=nested_environment())
     while True:
         try:
             code = child.wait()
@@ -400,6 +473,63 @@ def run_dev(repo: Path, container: str, tui: str) -> int:
         env=nested_environment(), check=False, **quiet,
     )
     return code or down.returncode
+
+
+def run_detached(repo: Path, container: str, tui: str, extra: tuple[str, ...]) -> int:
+    """Start the run in the background and leave it, and the stack, running.
+
+    A start that fails stops what it started, so a failed `--detach` never
+    leaves a half-started stack behind.
+    """
+    started = subprocess.run(
+        ["effigy", "--repo", str(repo), tui, *extra], env=nested_environment(), check=False
+    )
+    if started.returncode != 0:
+        print(f"[dev] `{tui}` did not start (exit {started.returncode}); stopping `{container}`", file=sys.stderr, flush=True)
+        stop_stack(repo, container, tui)
+    return started.returncode
+
+
+def run_control(repo: Path, container: str, tui: str, control: str, extra: tuple[str, ...]) -> int:
+    """`status`, `logs` and `stop` for the run `--detach` started."""
+    if control == "stop":
+        return stop_stack(repo, container, tui)
+    return subprocess.run(
+        ["effigy", "--repo", str(repo), tui, *extra], env=nested_environment(), check=False
+    ).returncode
+
+
+def stop_stack(repo: Path, container: str, tui: str) -> int:
+    """Stop the managed run, then the profile its services tab started.
+
+    The run's supervisor owns the session's panes; the profile's containers
+    and host listeners belong to the environment. Stopping only the profile
+    leaves the run's supervisor behind, and stopping only the run leaves the
+    stack up, so both go, in that order. A run that is not live is not an
+    error.
+    """
+    run = subprocess.run(
+        ["effigy", "--repo", str(repo), tui, "stop"],
+        env=nested_environment(), check=False, capture_output=True, text=True,
+    )
+    if run.returncode != 0:
+        detail = (run.stderr.strip() or run.stdout.strip()).splitlines()
+        print(f"[dev] no live `{tui}` run to stop{': ' + detail[-1] if detail else ''}", file=sys.stderr, flush=True)
+    # A stopped attached run tears the profile down itself, and that teardown
+    # can still hold the environment gate when this call arrives. Effigy says a
+    # retry once the gate frees is safe, and `down` on a stopped profile is a
+    # no-op, so retry rather than report a stack that is in fact coming down.
+    for attempt in range(DOWN_ATTEMPTS):
+        down = subprocess.run(
+            ["effigy", "--repo", str(repo), "container", container, "down"],
+            env=nested_environment(), check=False,
+        )
+        if down.returncode == 0:
+            break
+        if attempt + 1 < DOWN_ATTEMPTS:
+            print("[dev] the profile is still being torn down; retrying", file=sys.stderr, flush=True)
+    return down.returncode
+
 
 def vault_status(repo: Path) -> str | None:
     """`locked`, `unlocked`, or None when the doctor report can't say.
@@ -438,15 +568,17 @@ def ensure_vault_unlocked(repo: Path) -> int:
 def run_session(repo: Path, container: str, start: str, idle=signal.pause) -> int:
     """The TUI's services tab: start the profile, show its hosts, then idle.
 
-    It never stops the stack; `run_dev` does that after the TUI exits. A
-    failed start stays on screen until the operator quits.
+    It never stops the stack; `run_dev` does that after the TUI exits, and
+    `stop_stack` does it for a detached run. A failed start stays on screen
+    until the operator quits. Under `--headless` the same lines are the
+    run's ready signal: the `[dev] ready` line means every listener answered.
     """
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     result = subprocess.run(["effigy", "--repo", str(repo), start], env=nested_environment(), check=False)
     if result.returncode == 0:
         hosts = effigy(repo, "container", container, "hosts")
         print(hosts.stdout.rstrip(), flush=True)
-        print("\n[dev] ready; quit the TUI to stop the stack", flush=True)
+        print("\n[dev] ready; quit the TUI, or stop the run, to stop the stack", flush=True)
     else:
         print(f"\n[dev] `{start}` failed (exit {result.returncode}); quit to stop what started", flush=True)
     while True:
@@ -454,9 +586,27 @@ def run_session(repo: Path, container: str, start: str, idle=signal.pause) -> in
 
 
 def host_process_log(repo: Path, container: str, process: str) -> Path | None:
+    """Newest log Effigy wrote for `process`, or None before it starts.
+
+    Logs sit at `<root>/<scope>/<process>.log`. Beside them Effigy keeps
+    per-process temp directories whose entries come and go while a build runs,
+    so a recursive walk can fail on a file that vanished between listing and
+    stat; look only one level down and skip any log that disappears.
+    """
     root = repo / ".effigy" / "runtime" / "host-processes" / container
-    logs = sorted(root.glob(f"**/{process}.log"), key=lambda path: path.stat().st_mtime)
-    return logs[-1] if logs else None
+    newest: tuple[float, Path] | None = None
+    try:
+        candidates = [root / f"{process}.log", *root.glob(f"*/{process}.log")]
+    except OSError:
+        return None
+    for path in candidates:
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if newest is None or modified >= newest[0]:
+            newest = (modified, path)
+    return newest[1] if newest else None
 
 
 LOG_RESTART_MARKER = "\u2026 log restarted \u2026\n"
@@ -588,6 +738,7 @@ def main(argv: list[str]) -> int:
     test.add_argument("container")
     test.add_argument("--task", default="")
     test.add_argument("--timeout", type=int, required=True)
+    test.add_argument("--database-only", action="store_true")
     dev = commands.add_parser("dev")
     dev.add_argument("container")
     dev.add_argument("--tui", required=True)
@@ -597,7 +748,12 @@ def main(argv: list[str]) -> int:
     follow = commands.add_parser("follow")
     follow.add_argument("container")
     follow.add_argument("process")
-    args = parser.parse_args(argv)
+    # `dev` takes whatever followed `effigy dev` (`--headless`, `stop`, `logs api`)
+    # after its own options; those are the run's arguments, not ours, so they
+    # arrive as the leftovers. Every other command takes none.
+    args, leftovers = parser.parse_known_args(argv)
+    if leftovers and args.command != "dev":
+        parser.error(f"unrecognized arguments: {' '.join(leftovers)}")
 
     env = dict(os.environ)
     repo = repo_root()
@@ -605,9 +761,9 @@ def main(argv: list[str]) -> int:
         bootstrap(repo, args.container, env)
         return 0
     if args.command == "test":
-        return run_test(repo, args.container, args.task, args.timeout, env)
+        return run_test(repo, args.container, args.task, args.timeout, env, args.database_only)
     if args.command == "dev":
-        return run_dev(repo, args.container, args.tui)
+        return run_dev(repo, args.container, args.tui, tuple(leftovers))
     if args.command == "session":
         return run_session(repo, args.container, args.start)
     if args.command == "follow":

@@ -102,6 +102,46 @@ test("managedContext requires only bind and profile URLs, not listener report en
 });
 
 
+test("managedContext reads the API URL from the profile when it does not depend on the API", () => {
+  const keys = [
+    "EFFIGY_MANAGED_HOST_LISTENER_BIND",
+    "EFFIGY_PROFILE_GATEWAY_HTTPS_PORT",
+    "EFFIGY_PROFILE_PUBLIC_URL",
+    "EFFIGY_MANAGED_HOST_API_PUBLIC_URL",
+    "EFFIGY_PROFILE_API_PUBLIC_URL",
+    "EFFIGY_PROFILE_FRONT_PUBLIC_URL",
+    "EFFIGY_PROFILE_ADMIN_PUBLIC_URL",
+  ];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.EFFIGY_MANAGED_HOST_LISTENER_BIND = "127.0.0.1:4173";
+    process.env.EFFIGY_PROFILE_GATEWAY_HTTPS_PORT = "8443";
+    process.env.EFFIGY_PROFILE_PUBLIC_URL = "https://front.example.test";
+    process.env.EFFIGY_PROFILE_FRONT_PUBLIC_URL = "https://front.example.test";
+    process.env.EFFIGY_PROFILE_ADMIN_PUBLIC_URL = "https://admin.example.test";
+    process.env.EFFIGY_PROFILE_API_PUBLIC_URL = "https://api.example.test";
+    delete process.env.EFFIGY_MANAGED_HOST_API_PUBLIC_URL;
+
+    // A listener started beside the API has no dependency to report it.
+    assert.equal(managedContext().apiUrl.origin, "https://api.example.test:8443");
+
+    // A dependency's live URL still wins when Effigy supplies one.
+    process.env.EFFIGY_MANAGED_HOST_API_PUBLIC_URL = "https://live-api.example.test";
+    assert.equal(managedContext().apiUrl.origin, "https://live-api.example.test:8443");
+
+    // Neither source: refuse, naming the profile variable.
+    delete process.env.EFFIGY_MANAGED_HOST_API_PUBLIC_URL;
+    delete process.env.EFFIGY_PROFILE_API_PUBLIC_URL;
+    assert.throws(() => managedContext(), /EFFIGY_PROFILE_API_PUBLIC_URL/);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+
 test("polls container source changes through the full Vite builder and serves settled output", async (t) => {
   const root = buildDir({
     "package.json": "{}",

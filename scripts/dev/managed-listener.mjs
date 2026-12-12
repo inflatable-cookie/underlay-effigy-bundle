@@ -31,7 +31,10 @@ export function managedContext() {
   }
   const urls = {
     publicUrl: new URL(required("EFFIGY_PROFILE_PUBLIC_URL")),
-    apiUrl: new URL(required("EFFIGY_MANAGED_HOST_API_PUBLIC_URL")),
+    // A listener that depends on the API gets its live public URL from Effigy.
+    // One that starts beside the API reads the same route from the profile
+    // environment, where it is already declared.
+    apiUrl: new URL(process.env.EFFIGY_MANAGED_HOST_API_PUBLIC_URL || required("EFFIGY_PROFILE_API_PUBLIC_URL")),
     frontUrl: new URL(required("EFFIGY_PROFILE_FRONT_PUBLIC_URL")),
     adminUrl: new URL(required("EFFIGY_PROFILE_ADMIN_PUBLIC_URL")),
   };

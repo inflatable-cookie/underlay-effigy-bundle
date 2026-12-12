@@ -38,6 +38,13 @@ Optional inputs:
   source, sibling catalog, sibling validation, or `deps:prepare` setup step.
 - `sources.underlay_rev` and `sources.poodle_rev` — the commits those
   checkouts are pinned to (see below).
+- `profiles.test_services` — `"full"` (default) or `"postgres"`; see
+  [Test stack](#test-stack).
+- `profiles.test_database` — database `dev:test` uses; empty (default) is the
+  first entry of `databases`.
+- `checks.parallel` — `false` by default; see [Parallel checks](#parallel-checks).
+
+All three need Effigy 0.17.0, the current floor; none raises it.
 
 For consumers that use released Underlay and Poodle packages, opt out of
 sibling checkouts in the bundle inputs:
@@ -110,6 +117,26 @@ opens. When Effigy quarantines and replaces a log, the tab prints a
 stops it. The whole-stack container session remains
 available as `dev:container`.
 
+Without a terminal, say how to run it:
+
+```sh
+effigy dev --headless      # follow the run as text; stops the stack when it ends
+effigy dev --detach        # start in the background and return; the stack keeps running
+effigy dev stop            # after --detach: stop the run and the stack
+effigy dev:down            # stop from anywhere, including a live --headless run
+effigy dev:hybrid:tui status | logs <pane> [--follow] | stop    # the run's own controls
+```
+
+`dev:hybrid:session` and `dev:hybrid:release` take the same arguments. A plain
+`effigy dev` without a terminal refuses with exit 2 before starting or
+stopping anything, and names `--headless` and `--detach`. `--detach` returns
+once the run has started, not once the stack is ready: watch
+`effigy dev:hybrid:tui logs services` for the hosts list and the `[dev] ready`
+line. A start that fails stops what it started. `dev status`, `dev logs` and
+`dev stop` are `effigy dev` runs themselves, so they cannot start while an
+attached `dev` or `dev --headless` holds the `dev` task; use `dev:down` or
+`dev:hybrid:tui` for that case.
+
 `effigy dev:hybrid:release` and `effigy dev:container:release` are the same
 modes with front and admin served from production builds instead of the Vite
 dev server: no HMR, and a save rebuilds the bundle (refresh to see it). The
@@ -120,8 +147,9 @@ Rust API and jobs are unchanged, and the data is shared with the dev modes.
   the gateway on the usual app hostnames. `dev:hybrid:status`,
   `dev:hybrid:logs` and `dev:hybrid:down` operate it. Use it instead of `dev`,
   not alongside it.
-- `effigy dev:test` starts a fresh `test.<host>` environment, runs
-  `test_task` once, and tears it down, even on failure or timeout.
+- `effigy dev:test` empties the test environment's storage, starts it, runs
+  `test_task` once, and tears it down, even on failure or timeout. Every run
+  starts from an empty database (see [Test stack](#test-stack)).
 - Linked worktrees get their own scoped hostnames, ports and data
   automatically.
 
@@ -134,6 +162,55 @@ CORS origins, cookie domain, database and SMTP settings from the environment
 the bundle supplies; object-store settings still come from the app's own
 config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-in-profiles)
 for the full contract and adoption limits.
+
+### Test stack
+
+`dev:test` removes the `test` environment's persistent volumes before each run
+(`container test reset --wipe-data`), because a plain `reset` keeps them and a
+run would see the last run's rows. Only the `test` and `test-db` environments
+are ever wiped: they declare no `data_from`, so their volumes are named for the
+test environment and are not the dev stack's. The dev stack's data is never
+reset.
+
+By default `dev:test` runs the whole `test.<host>` profile: Postgres, Mailpit,
+DbGate and Silo plus the API, front and admin listeners. Set
+
+```toml
+[bundle.profiles]
+test_services = "postgres"
+test_database = "acme_test"   # optional; defaults to the first `databases` entry
+```
+
+for a suite that needs only the database. `dev:test` then starts a
+Postgres-only `test-db` environment: no listeners, no DbGate, Mailpit or
+object store, and no bucket bootstrap. The database is empty, with no
+migrations applied, so the selector must create its own schema (a suite whose
+schema comes from the API listener starting up needs a migrate step first).
+The selector receives `DATABASE_URL`
+and the `EFFIGY_PROFILE_*` names the bundle declares; it receives no
+`SMTP_*`, S3, public-host or CORS variables, so a suite that reads them keeps
+`full`. Because it starts no API listener, `dev:test` can run while `dev`
+(hybrid) is live: the full profile's API shares Effigy's `profile:api` task
+lock with the hybrid API and fails with exit 75 beside it. Effigy's gateway
+keeps one route set per checkout, so while `dev:test` runs beside a live `dev`
+stack, the stack's `*.test` hostnames stop resolving (its processes keep
+running); `container hybrid up --detach` restores them.
+
+### Parallel checks
+
+```toml
+[bundle.checks]
+parallel = true
+```
+
+Root `health` and `validate` then run the `client`, `ui`, `admin` and `front`
+catalogs together (one `parallel` step, every member runs, a failing member
+fails the task) after the docs, sibling and API checks. Set it only when those
+catalogs do not need one another's build output and each package's `validate`
+includes its `health` checks: `qa` then runs `docs` and `api` health once and
+the JavaScript catalogs once, through `validate`. Standalone `health` and
+`validate` stay complete. Each package's own tasks (config generation, `sync`,
+`svelte-check`) are the consumer's.
 
 ## Development profile tooling
 

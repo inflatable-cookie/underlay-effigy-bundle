@@ -307,6 +307,102 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assertEqual(eff["tasks"]["profile:jobs"]["run"], "effigy acme-api/jobs:host")
         self.assert_no_retired(eff)
 
+    # 3d. F-195 batch 1: Vite listeners start beside the API, the session tasks
+    # forward their flags, and `dev:test` can run on Postgres alone.
+    PROFILE_INPUTS = {
+        "profiles.enabled": True, "profiles.dev": "hybrid", "profiles.test_task": "acme-api/test:db",
+        "sources.siblings": False, "host": "acme.test", "workspace_subdir": "acme", "databases": ["acme", "acme_test"],
+    }
+
+    def test_vite_listeners_start_beside_the_api_but_jobs_and_release_keep_their_dependency(self) -> None:
+        eff = self.fixture(inputs=self.PROFILE_INPUTS).effective()
+        for container, front_depends in (("hybrid", None), ("test", None), ("hybrid-release", ["api"])):
+            processes = {p["name"]: p for p in eff["containers"][container]["host_processes"]}
+            for name in ("front", "admin"):
+                self.assertEqual(processes[name].get("depends_on"), front_depends, f"{container}/{name}")
+                self.assertEqual(processes[name]["listener"]["readiness"]["status"], 200)
+            # The API stays a listener with its own readiness, so the stack is not
+            # up until it answers.
+            self.assertEqual(processes["api"]["listener"]["readiness"]["path"], "/v1/health")
+        jobs = next(p for p in eff["containers"]["hybrid"]["host_processes"] if p["name"] == "jobs")
+        self.assertEqual(jobs["depends_on"], ["api"])
+
+    def test_session_tasks_forward_their_arguments_and_down_stops_the_run(self) -> None:
+        tasks = self.fixture(inputs=self.PROFILE_INPUTS).effective()["tasks"]
+        for name, container, tui in (
+            ("dev", "hybrid", "dev:hybrid:tui"),
+            ("dev:hybrid:session", "hybrid", "dev:hybrid:tui"),
+            ("dev:hybrid:release", "hybrid-release", "dev:hybrid:release:tui"),
+        ):
+            self.assertTrue(tasks[name]["run"].endswith(f"profile_env.py\" dev {container} --tui {tui} {{args}}"), tasks[name]["run"])
+        for name, container, tui in (
+            ("dev:hybrid:down", "hybrid", "dev:hybrid:tui"),
+            ("dev:hybrid:release:down", "hybrid-release", "dev:hybrid:release:tui"),
+        ):
+            self.assertTrue(tasks[name]["run"].endswith(f"profile_env.py\" dev {container} --tui {tui} stop"), tasks[name]["run"])
+        self.assertEqual(tasks["dev:down"]["run"], [{"task": "dev:hybrid:down"}])
+
+    def test_default_test_profile_is_unchanged_and_declares_no_database_only_container(self) -> None:
+        eff = self.fixture(inputs=self.PROFILE_INPUTS).effective()
+        self.assertNotIn("test-db", eff["containers"])
+        run = eff["tasks"]["dev:test"]["run"]
+        self.assertIn(' test test --task "acme-api/test:db" --timeout 900', run)
+        self.assertNotIn("--database-only", run)
+        self.assertEqual(eff["tasks"]["dev:test"]["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
+        test = eff["containers"]["test"]
+        self.assertEqual(sorted(test["services"]), ["dbgate", "mailpit", "postgres", "silo"])
+        self.assertEqual([p["name"] for p in test["host_processes"]], ["api", "front", "admin"])
+
+    def test_postgres_only_test_profile_is_opt_in_and_owns_only_its_database(self) -> None:
+        eff = self.fixture(inputs={
+            **self.PROFILE_INPUTS, "profiles.test_services": "postgres", "profiles.test_database": "acme_test",
+        }).effective()
+        db = eff["containers"]["test-db"]
+        self.assertEqual(list(db["services"]), ["postgres"])
+        self.assertEqual(db["services"]["postgres"]["database"], "acme_test")
+        self.assertEqual(db["services"]["postgres"]["databases"], ["acme", "acme_test"])
+        self.assertNotIn("host_processes", db)
+        self.assertEqual(db.get("dns", {}).get("routes", []), [])
+        self.assertNotIn("data_from", db)  # its volumes are its own, so dev:test may wipe them
+        self.assertTrue(db["project_name"].endswith("-test-db"))
+        run = eff["tasks"]["dev:test"]["run"]
+        self.assertIn(" test test-db --task ", run)
+        self.assertTrue(run.endswith("--database-only'") or run.endswith("--database-only"), run)
+        self.assertEqual(eff["tasks"]["dev:test"]["env"]["EFFIGY_PROFILE_DATABASE"], "acme_test")
+        # Nothing else changes: the full profiles and the dev stack keep their shape.
+        self.assertEqual([p["name"] for p in eff["containers"]["test"]["host_processes"]], ["api", "front", "admin"])
+        self.assertEqual(eff["containers"]["test"]["host_processes"][0]["env"]["EFFIGY_PROFILE_DATABASE"], "acme_test")
+        self.assertEqual(eff["containers"]["hybrid"]["host_processes"][0]["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
+        self.assertEqual(eff["containers"]["hybrid"]["data_from"], "stack")
+
+    def test_postgres_only_profile_never_borrows_dev_data(self) -> None:
+        eff = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.test_services": "postgres"}).effective()
+        for container in ("test", "test-db"):
+            self.assertNotIn("data_from", eff["containers"][container], container)
+
+    def test_parallel_checks_are_opt_in(self) -> None:
+        inputs = {**self.PROFILE_INPUTS, "dirs.ui": "packages/ui", "dirs.docs": "docs"}
+        default = self.fixture(inputs=inputs).effective()["tasks"]
+        for name in ("health", "validate"):
+            self.assertTrue(all("task" in step for step in default[name]["run"]), name)
+        self.assertEqual([step["task"] for step in default["qa"]["run"][:2]], ["health", "validate"])
+
+        tasks = self.fixture(inputs={**inputs, "checks.parallel": True}).effective()["tasks"]
+        for name in ("health", "validate"):
+            steps = tasks[name]["run"]
+            group = steps[-1]["parallel"]
+            self.assertEqual(
+                [m["task"] for m in group],
+                [f"app-client/{name}", f"packages/ui/{name}", f"app-admin/{name}", f"app-front/{name}"],
+            )
+            self.assertEqual(len(group), 4)
+            self.assertEqual(steps[-1]["concurrency"], 4)
+            # Everything before the group (docs, api, siblings) stays sequential and first.
+            self.assertTrue(all("task" in step for step in steps[:-1]), name)
+        qa = [step["task"] for step in tasks["qa"]["run"]]
+        self.assertNotIn("health", qa)
+        self.assertIn("validate", qa)
+
     # 4. Representative root/child shapes. Physical dirs and catalog aliases split.
     def test_acowtancy_shape(self) -> None:
         fx = self.fixture(inputs={
