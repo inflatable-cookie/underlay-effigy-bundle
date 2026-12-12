@@ -326,6 +326,13 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertEqual(processes["api"]["listener"]["readiness"]["path"], "/v1/health")
         jobs = next(p for p in eff["containers"]["hybrid"]["host_processes"] if p["name"] == "jobs")
         self.assertEqual(jobs["depends_on"], ["api"])
+        # Effigy holds every later entry behind a plain host process until its launch
+        # settles, and jobs launches only once the API is ready, so jobs is declared
+        # after every listener that should start beside the API.
+        for container in ("hybrid", "hybrid-release"):
+            names = [p["name"] for p in eff["containers"][container]["host_processes"]]
+            self.assertEqual(names[0], "api", container)
+            self.assertEqual(names[-1], "jobs", container)
 
     def test_session_tasks_forward_their_arguments_and_down_stops_the_run(self) -> None:
         tasks = self.fixture(inputs=self.PROFILE_INPUTS).effective()["tasks"]

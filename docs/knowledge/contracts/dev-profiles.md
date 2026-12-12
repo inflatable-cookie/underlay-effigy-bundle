@@ -194,10 +194,13 @@ API's readiness to serve, and the stack is ready only when the API, front and
 admin listeners have each answered their readiness path. `jobs` still depends on
 the API, and `hybrid-release` keeps both listeners behind it, since its first
 build is slow either way.
-Effigy launches a profile's host processes one at a time and holds each until its
-listener is ready, so removing the dependency makes the Vite listeners independent
-of the API (a failed API no longer withholds them) but does not yet overlap their
-start with the API's; that needs concurrent launch in Effigy.
+Effigy launches listeners that are eligible to start without waiting for another
+listener's readiness, so with no dependency the Vite listeners start beside the
+API. A plain host process (no listener) holds every later entry until its own launch
+settles, and `jobs` launches only after the API is ready, so `jobs` is declared
+after the listeners. Earlier Effigy builds launched host processes one at a time
+and held each until ready, so the same declaration still works there, with no
+overlap.
 
 The API listener is ready when `profiles.api_health_path` (default
 `/v1/health`) returns 200, and front/admin when `profiles.front_health_path`

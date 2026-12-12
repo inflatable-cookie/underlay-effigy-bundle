@@ -171,8 +171,11 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   [Test stack](#test-stack)); a suite that relied on rows surviving between runs
   no longer sees them.
 - The `front` and `admin` listeners of the hybrid and test profiles no longer
-  declare `depends_on = ["api"]` (the release profile keeps it). A failed API no
-  longer withholds them; the stack is still ready only when all listeners are.
+  declare `depends_on = ["api"]` (the release profile keeps it), and `jobs` is
+  declared after them. A failed API no longer withholds them, and on an Effigy
+  build that launches independent listeners together (main after 0.18.1,
+  `99120276d`) they start beside the API instead of after it; the stack is still
+  ready only when all listeners are.
 - `dev`, `dev:hybrid:session` and `dev:hybrid:release` pass their arguments to the
   managed run, and a plain `dev` with no terminal refuses with exit 2 instead of
   printing the plan.
@@ -218,10 +221,13 @@ and the `EFFIGY_PROFILE_*` names the bundle declares; it receives no
 `SMTP_*`, S3, public-host or CORS variables, so a suite that reads them keeps
 `full`. Because it starts no API listener, `dev:test` can run while `dev`
 (hybrid) is live: the full profile's API shares Effigy's `profile:api` task
-lock with the hybrid API and fails with exit 75 beside it. Effigy's gateway
-keeps one route set per checkout, so while `dev:test` runs beside a live `dev`
-stack, the stack's `*.test` hostnames stop resolving (its processes keep
-running); `container hybrid up --detach` restores them.
+lock with the hybrid API and fails with exit 75 beside it. The stack's own
+`*.test` hostnames keep answering while `dev:test` starts and tears down its
+database only on an Effigy build that keeps sibling environments' gateway routes
+(Effigy main after 0.18.1, `99120276d`); older builds replace the checkout's
+route set, so the stack's hostnames stop resolving (its processes keep running)
+until `container hybrid up --detach` restores them. The Postgres-only profile
+still works there, which is why the Effigy floor does not move.
 
 ### Parallel checks
 
