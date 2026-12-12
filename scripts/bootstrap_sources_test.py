@@ -416,12 +416,14 @@ class BootstrapSourcesTest(unittest.TestCase):
     def test_unknown_test_inputs_make_dev_test_refuse_instead_of_guessing(self) -> None:
         typo = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.test_services": "postgress"}).effective()
         run = typo["tasks"]["dev:test"]["run"]
-        self.assertIn("profiles.test_services must be full or postgres, got postgress", run)
+        self.assertIn("profiles.test_services must be full or postgres", run)
+        self.assertNotIn("postgress", run)  # the value is never put in the shell command
         self.assertNotIn("profile_env.py", run)
         unknown = self.fixture(inputs={
             **self.PROFILE_INPUTS, "profiles.test_services": "postgres", "profiles.test_database": "elsewhere",
         }).effective()["tasks"]["dev:test"]["run"]
-        self.assertIn("profiles.test_database elsewhere is not one of databases", unknown)
+        self.assertIn("profiles.test_database is not one of databases", unknown)
+        self.assertNotIn("elsewhere", unknown)
         self.assertNotIn("profile_env.py", unknown)
 
     # 4. Representative root/child shapes. Physical dirs and catalog aliases split.

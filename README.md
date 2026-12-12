@@ -194,13 +194,13 @@ are ever wiped: they declare no `data_from`, so their volumes are named for the
 test environment and are not the dev stack's. The dev stack's data is never
 reset.
 
-`full` stays the default because the consumers' test tasks do not yet all fit
-Postgres-only. Underlay Reference's `acme-api/test:db` reads only
-`DATABASE_URL`, but its schema comes from the API listener's startup
-migrations, so it needs the listener (or its own migrate step) before it can run
-without one; Acowtancy's `farmyard/host:test:managed:smoke` needs only the
-database but insists on `acowtancy_test`. Other consumers' test tasks are not
-visible from here.
+Both consumers inspected so far fit Postgres-only: Underlay Reference's
+`acme-api/test:db` reads only `DATABASE_URL` (its migrator carries the baseline
+schema since underlay-reference#34, so it needs no API listener or migrate step),
+and Acowtancy's `farmyard/host:test:managed:smoke` needs only the database, set to
+`acowtancy_test`. `full` stays the default only because other consumers' test
+tasks are not visible from here and a flipped default would change them
+silently; moving the default to `postgres` is a later, deliberate release.
 
 By default `dev:test` runs the whole `test.<host>` profile: Postgres, Mailpit,
 DbGate and Silo plus the API, front and admin listeners. Set
