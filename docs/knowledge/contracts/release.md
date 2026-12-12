@@ -45,7 +45,9 @@ The ruling preserves the shared rollback below.
 
 ## Verify
 
-- A consumer on default inputs sees no change.
+- A consumer on default inputs sees no change, except the behaviour changes the
+  README lists under "Default behaviour changes"; add to that list whenever a
+  release alters a default.
 - A consumer opting into a new input sees the documented effect.
 - A consumer with `sources.siblings = false` resolves bundle tasks without
   sibling catalogs or checkout paths.

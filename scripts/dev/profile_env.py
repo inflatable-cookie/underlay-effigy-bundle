@@ -412,6 +412,7 @@ def run_test(
 FRONT_ENDS = ("--headless", "--detach")
 RUN_CONTROLS = ("status", "logs", "stop")
 DOWN_ATTEMPTS = 3
+DOWN_RETRY_SECS = 5.0
 
 
 def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -> int:
@@ -528,6 +529,7 @@ def stop_stack(repo: Path, container: str, tui: str) -> int:
             break
         if attempt + 1 < DOWN_ATTEMPTS:
             print("[dev] the profile is still being torn down; retrying", file=sys.stderr, flush=True)
+            time.sleep(DOWN_RETRY_SECS)
     return down.returncode
 
 

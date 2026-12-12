@@ -402,6 +402,20 @@ class BootstrapSourcesTest(unittest.TestCase):
         qa = [step["task"] for step in tasks["qa"]["run"]]
         self.assertNotIn("health", qa)
         self.assertIn("validate", qa)
+        # No member health task runs in qa either: each package's `validate` is its only JS check.
+        members = {"app-client/health", "packages/ui/health", "app-admin/health", "app-front/health"}
+        self.assertFalse(members & set(qa), qa)
+
+    def test_unknown_test_inputs_make_dev_test_refuse_instead_of_guessing(self) -> None:
+        typo = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.test_services": "postgress"}).effective()
+        run = typo["tasks"]["dev:test"]["run"]
+        self.assertIn("profiles.test_services must be full or postgres, got postgress", run)
+        self.assertNotIn("profile_env.py", run)
+        unknown = self.fixture(inputs={
+            **self.PROFILE_INPUTS, "profiles.test_services": "postgres", "profiles.test_database": "elsewhere",
+        }).effective()["tasks"]["dev:test"]["run"]
+        self.assertIn("profiles.test_database elsewhere is not one of databases", unknown)
+        self.assertNotIn("profile_env.py", unknown)
 
     # 4. Representative root/child shapes. Physical dirs and catalog aliases split.
     def test_acowtancy_shape(self) -> None:

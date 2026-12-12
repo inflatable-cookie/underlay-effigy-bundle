@@ -591,7 +591,10 @@ run_in = "host"
 [tasks."dev:test"]
 group = "Validation"
 description = "Run the configured test task against a freshly emptied disposable test stack"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" test {{ test_container }} --task "{{ inputs.profiles.test_task }}" --timeout {{ inputs.profiles.test_timeout_secs }}{% if test_container == "test-db" %} --database-only{% endif %}'
+{% if inputs.profiles.test_services not in ["full", "postgres"] %}run = 'echo "dev:test: profiles.test_services must be full or postgres, got {{ inputs.profiles.test_services }}" >&2; exit 2'
+{% elif inputs.profiles.test_database and inputs.profiles.test_database not in inputs.databases %}run = 'echo "dev:test: profiles.test_database {{ inputs.profiles.test_database }} is not one of databases" >&2; exit 2'
+{% else %}run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" test {{ test_container }} --task "{{ inputs.profiles.test_task }}" --timeout {{ inputs.profiles.test_timeout_secs }}{% if test_container == "test-db" %} --database-only{% endif %}'
+{% endif %}
 run_in = "host"
 secrets = "required"
 env = { {{ test_env }} }

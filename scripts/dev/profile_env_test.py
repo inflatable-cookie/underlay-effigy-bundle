@@ -510,13 +510,16 @@ class DevFlagsTest(unittest.TestCase):
 
     def test_stop_retries_a_down_that_races_the_runs_own_teardown(self) -> None:
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(1), completed(0)]) as run:
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(1), completed(0)]) as run, \
+             mock.patch.object(profile_env.time, "sleep") as sleep:
             self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
         self.assertEqual(run.call_count, 3)
+        sleep.assert_called_once_with(profile_env.DOWN_RETRY_SECS)
 
     def test_stop_gives_up_when_the_profile_never_comes_down(self) -> None:
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed()] + [completed(1)] * profile_env.DOWN_ATTEMPTS) as run:
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed()] + [completed(1)] * profile_env.DOWN_ATTEMPTS) as run, \
+             mock.patch.object(profile_env.time, "sleep"):
             self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 1)
         self.assertEqual(run.call_count, 1 + profile_env.DOWN_ATTEMPTS)
 

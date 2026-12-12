@@ -163,6 +163,25 @@ the bundle supplies; object-store settings still come from the app's own
 config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-in-profiles)
 for the full contract and adoption limits.
 
+### Default behaviour changes
+
+Consumers with `profiles.enabled = true` see these without setting any new input:
+
+- `dev:test` empties the test environment's volumes before every run (see
+  [Test stack](#test-stack)); a suite that relied on rows surviving between runs
+  no longer sees them.
+- The `front` and `admin` listeners of the hybrid and test profiles no longer
+  declare `depends_on = ["api"]` (the release profile keeps it). A failed API no
+  longer withholds them; the stack is still ready only when all listeners are.
+- `dev`, `dev:hybrid:session` and `dev:hybrid:release` pass their arguments to the
+  managed run, and a plain `dev` with no terminal refuses with exit 2 instead of
+  printing the plan.
+- `dev:down` and `dev:hybrid:down` stop the managed run as well as the profile's
+  containers.
+
+Everything else in this release is opt-in: `profiles.test_services`,
+`profiles.test_database` and `checks.parallel` keep today's behaviour until set.
+
 ### Test stack
 
 `dev:test` removes the `test` environment's persistent volumes before each run
@@ -171,6 +190,14 @@ run would see the last run's rows. Only the `test` and `test-db` environments
 are ever wiped: they declare no `data_from`, so their volumes are named for the
 test environment and are not the dev stack's. The dev stack's data is never
 reset.
+
+`full` stays the default because the consumers' test tasks do not yet all fit
+Postgres-only. Underlay Reference's `acme-api/test:db` reads only
+`DATABASE_URL`, but its schema comes from the API listener's startup
+migrations, so it needs the listener (or its own migrate step) before it can run
+without one; Acowtancy's `farmyard/host:test:managed:smoke` needs only the
+database but insists on `acowtancy_test`. Other consumers' test tasks are not
+visible from here.
 
 By default `dev:test` runs the whole `test.<host>` profile: Postgres, Mailpit,
 DbGate and Silo plus the API, front and admin listeners. Set
