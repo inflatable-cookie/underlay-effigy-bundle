@@ -298,6 +298,30 @@ once before rendering and replaces it.
 `dev:down` stop the profile); the container session stays available as
 `dev:container`. The default, `container`, leaves `dev` unchanged.
 
+### Container session composition
+
+The whole-stack session (`dev`, or `dev:container` when the hybrid profile is
+the default, plus `dev:container:release`) composes with consumer overrides by
+Effigy's bundle merge: bundle task fields fill in whatever the consumer leaves
+unset, key by key. Two consequences follow. First, the bundle never emits one
+half of a coupled pair on an overridable task: the session sets `health_wait`
+without `health_wait_timeout_secs`, so a consumer that turns the wait off with
+a bare `health_wait = false` inherits no stranded timeout (Effigy refuses the
+pair), and a consumer that needs a non-default window sets both fields together.
+Second, pane setup steps run in the guest, so they reference only the
+bundle-internal guest tasks (`workspace:front:prepare`,
+`workspace:admin:prepare`, `workspace:rust:api`, `workspace:rust:jobs`) by
+direct task reference, never through a re-resolvable selector and never a
+consumer-overridable preparation task. The runner routes the rendered setup
+through `container shell`, so a setup step that resolves to a nested `effigy`
+invocation executes it in the guest: a sequence-run task reference becomes
+exactly such an invocation. A consumer preparation that must run on the host
+(for example a host-only `workspace:js:prepare` that installs into the
+checkout) cannot run in those slots; the guest refuses it live (``runs on
+the host (`run_in = "host"`)`` then ``setup exited 1``) and the session
+fails to start. Host preparation belongs in bootstrap setup and host tasks,
+before the session enters the guest.
+
 ### Release modes
 
 Operator ruling (2026-10-19): two release twins test the Svelte front and
@@ -317,8 +341,13 @@ run as in their dev twins.
 
 The container API and jobs panes provision a checksum-verified Linux Oxide
 binary and initialize the API workspace toolchain under a shared lock. They
-release the lock before starting the workloads. Container sessions allow up
-to 15 minutes for cold-build readiness. Hybrid panes use the host toolchain.
+release the lock before starting the workloads. Container sessions wait for
+readiness with Effigy's default timeout: the session sets `health_wait` but no
+explicit `health_wait_timeout_secs`, because bundle task fields merge key by key
+into a consumer override and an inherited timeout would strand a consumer that
+turns the wait off with a bare `health_wait = false` (Effigy refuses the pair).
+A consumer that needs a non-default window sets both fields explicitly together.
+Hybrid panes use the host toolchain.
 
 The release server runs Vite's full app builder in watch mode. Container
 release builds poll source files so edits on the host reach the guest watcher.

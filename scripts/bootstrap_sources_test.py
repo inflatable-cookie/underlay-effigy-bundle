@@ -248,7 +248,8 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertEqual(release["run"], f"effigy {serve}")
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
-                self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
+                self.assertEqual(entry["setup"], [{"task": setup}])
+                self.assertNotIn("effigy", json.dumps(entry["setup"]))
         for pane in ("api", "jobs"):
             selector = f"workspace:rust:{pane}"
             self.assertEqual(tasks[selector]["run_in"], "either")
@@ -258,7 +259,110 @@ class BootstrapSourcesTest(unittest.TestCase):
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
                 self.assertEqual(entry["run"], f"effigy {selector}")
-                self.assertEqual(tasks[profile]["health_wait_timeout_secs"], 900)
+        # The session waits for readiness but carries no explicit timeout: bundle
+        # task fields merge key by key into a consumer override, so an inherited
+        # `health_wait_timeout_secs` would strand a bare `health_wait = false`.
+        for profile in ("dev:container", "dev:container:release"):
+            self.assertTrue(tasks[profile]["health_wait"])
+            self.assertNotIn("health_wait_timeout_secs", tasks[profile])
+
+    # 3b2. Acowtancy-shaped container override: the session sets only
+    # `health_wait = false`, and the admin pane setup references the
+    # consumer's host-only `workspace:js:prepare`. Bundle task fields merge
+    # key by key into the override, so the bundle must not contribute a
+    # dangling `health_wait_timeout_secs`. The guest-slot half is a documented
+    # constraint, not a bundle fix: pane setups execute inside the container
+    # (the runner routes the rendered setup through `container shell`), and a
+    # sequence-run host-only task resolves to a nested `effigy` invocation
+    # that the guest refuses live with ``runs on the host
+    # (`run_in = "host"`)`` followed by ``admin` setup exited 1``.
+    # Plan-time resolution passes, so the fixture pins the exact composition
+    # and the plan result; the runtime routing proof is the live run. Host
+    # preparation belongs in bootstrap setup and host tasks.
+    ACOWTANCY_INPUTS = {
+        "sources.siblings": False,
+        "profiles.enabled": True, "profiles.dev": "hybrid",
+        "host": "acowtancy.test", "workspace_subdir": "acowtancy",
+        "databases": ["acowtancy", "acowtancy_test"],
+        "dirs.api": "apps/farmyard", "dirs.front": "apps/cream",
+        "dirs.admin": "apps/dairy", "dirs.ui": "packages/froyo",
+        "dirs.client": "packages/cattle-grid",
+        "catalogs.api": "farmyard", "catalogs.front": "cream",
+        "catalogs.admin": "dairy", "catalogs.ui": "froyo",
+        "catalogs.client": "cattle-grid",
+    }
+    ACOWTANCY_OVERRIDE = """
+[tasks]
+"dev:container" = { group = "Development", description = "Run development container", mode = "tui", container_lifecycle = true, gateway = true, health_wait = false, secrets = "required", concurrent = [
+  { name = "front", task = "cream/dev", start = 6, tab = 1, after = ["environment"] },
+  { name = "admin", task = "dairy/dev", setup = [{ task = "workspace:js:prepare" }], start = 5, tab = 2, after = ["environment"] },
+  { name = "api", task = "farmyard/dev:api", start = 4, tab = 3, after = ["environment"] },
+  { name = "jobs", task = "farmyard/dev:jobs", start = 3, tab = 4, after = ["environment"] },
+  { role = "shell", service = "workspace", start = 2, tab = 5 },
+  { role = "lifecycle", start = 1, tab = 6 },
+] }
+
+[tasks."workspace:js:prepare"]
+group = "Operations"
+description = "Prepare workspace js prepare"
+run_in = "host"
+lock = "js-workspace-install"
+run = "cd {repo} && bun install --frozen-lockfile"
+"""
+    SESSION_STUBS = {
+        "apps/cream": ("cream", ["dev"]),
+        "apps/dairy": ("dairy", ["dev"]),
+        "apps/farmyard": ("farmyard", ["dev:api", "dev:jobs"]),
+    }
+
+    def stub_session_tasks(self, fx: Fixture) -> None:
+        for path, (alias, names) in self.SESSION_STUBS.items():
+            body = "[catalog]\n" + f'alias = "{alias}"\n'
+            for name in names:
+                body += f'\n[tasks."{name}"]\nrun = "true"\nrun_in = "either"\n'
+            (fx.consumer / path / "effigy.toml").write_text(body, encoding="utf-8")
+
+    def plan_session(self, fx: Fixture, selector: str = "dev:container") -> dict:
+        payload = envelope(["--plan", selector], fx.consumer)
+        self.assertTrue(payload.get("ok"), f"effigy --plan {selector} refused: {payload.get('error')}")
+        return payload["result"]
+
+    def test_acowtancy_shaped_override_turns_off_health_wait_without_clearing_a_field(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
+        self.stub_session_tasks(fx)
+        task = fx.effective()["tasks"]["dev:container"]
+        self.assertFalse(task["health_wait"])
+        self.assertNotIn("health_wait_timeout_secs", task)
+        self.plan_session(fx)
+
+    def test_acowtancy_shaped_override_host_task_in_guest_slot_plans_but_needs_host_phase(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        admin = next(entry for entry in tasks["dev:container"]["concurrent"] if entry.get("name") == "admin")
+        # The consumer-owned slot is preserved verbatim: the bundle cannot
+        # rewrite a wholesale-replaced entry. The reference resolves at plan
+        # time, so the plan below stays green; live, the runner executes this
+        # step inside the container and the nested invocation is refused.
+        self.assertEqual(admin["setup"], [{"task": "workspace:js:prepare"}])
+        self.assertEqual(tasks["workspace:js:prepare"]["run_in"], "host")
+        self.plan_session(fx)
+
+    def test_bundle_default_session_setups_stay_in_the_guest(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        for profile in ("dev:container", "dev:container:release"):
+            for pane in ("front", "admin"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry.get("name") == pane)
+                self.assertEqual(entry["setup"], [{"task": f"workspace:{pane}:prepare"}])
+                # The guest step must not shell out to `effigy`: the slot
+                # executes inside the container, where a re-resolving selector
+                # could divert to a host-only consumer override. Task refs
+                # resolve once at plan time into the guest-safe command.
+                self.assertNotIn("effigy", json.dumps(entry["setup"]))
+                self.assertEqual(tasks[f"workspace:{pane}:prepare"]["run_in"], "either")
+        self.plan_session(fx)
 
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the
