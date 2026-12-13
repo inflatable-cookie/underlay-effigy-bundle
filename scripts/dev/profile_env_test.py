@@ -414,21 +414,23 @@ class DevSessionTest(unittest.TestCase):
 
     def test_quitting_the_tui_always_stops_the_stack(self) -> None:
         tui = mock.Mock(**{"wait.return_value": 3})
-        with mock.patch.object(profile_env.subprocess, "Popen", return_value=tui) as popen, \
-             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 3)
-        self.assertEqual(popen.call_args.args[0][0], "effigy")
-        self.assertEqual(popen.call_args.args[0][-1], "dev:hybrid:tui")
-        self.assertLess(popen.call_args.args[0].index("--repo"), popen.call_args.args[0].index("dev:hybrid:tui"))
-        self.assertEqual(run.call_args.args[0][-3:], ["container", "hybrid", "down"])
-        self.assertEqual(run.call_args.args[0][1], "--repo")
+        down = mock.Mock(**{"wait.return_value": 0})
+        children = [tui, down]
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "Popen", side_effect=children) as popen:
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui"), 3)
+        self.assertEqual(popen.call_args_list[0].args[0][0], "effigy")
+        self.assertEqual(popen.call_args_list[0].args[0][-1], "dev:hybrid:tui")
+        self.assertLess(popen.call_args_list[0].args[0].index("--repo"), popen.call_args_list[0].args[0].index("dev:hybrid:tui"))
+        self.assertEqual(popen.call_args_list[1].args[0][-3:], ["container", "hybrid", "down"])
+        self.assertEqual(popen.call_args_list[1].args[0][1], "--repo")
 
     def test_interrupt_during_the_tui_still_stops_the_stack(self) -> None:
         tui = mock.Mock(**{"wait.side_effect": [KeyboardInterrupt, 0]})
-        with mock.patch.object(profile_env.subprocess, "Popen", return_value=tui), \
-             mock.patch.object(profile_env.subprocess, "run", return_value=completed(1)) as run:
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 1)
-        run.assert_called_once()
+        down = mock.Mock(**{"wait.return_value": 1})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "Popen", side_effect=[tui, down]):
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui"), 1)
 
     def test_failed_start_keeps_the_services_tab_open(self) -> None:
         class Quit(Exception):
@@ -532,13 +534,14 @@ class DevFlagsTest(unittest.TestCase):
     def test_headless_forwards_the_flag_follows_the_run_and_stops_the_stack(self) -> None:
         self.patch_terminal(False)
         tui = mock.Mock(**{"wait.return_value": 0})
-        with mock.patch.object(profile_env, "vault_status") as vault, \
-             mock.patch.object(profile_env.subprocess, "Popen", return_value=tui) as popen, \
-             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
-            code = profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--headless",))
+        down = mock.Mock(**{"wait.return_value": 0})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env, "vault_status") as vault, \
+             mock.patch.object(profile_env.subprocess, "Popen", side_effect=[tui, down]) as popen:
+            code = profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui", ("--headless",))
         self.assertEqual(code, 0)
-        self.assertEqual(popen.call_args.args[0][-2:], ["dev:hybrid:tui", "--headless"])
-        self.assertEqual(run.call_args.args[0][-3:], ["container", "hybrid", "down"])
+        self.assertEqual(popen.call_args_list[0].args[0][-2:], ["dev:hybrid:tui", "--headless"])
+        self.assertEqual(popen.call_args_list[1].args[0][-3:], ["container", "hybrid", "down"])
         vault.assert_not_called()  # no terminal: Effigy resolves the vault or refuses itself
 
     def test_headless_from_a_terminal_still_unlocks_the_vault_first(self) -> None:
@@ -554,6 +557,8 @@ class DevFlagsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as repo:
 
             class Tui:
+                pid = 424242
+
                 def wait(self):
                     profile_env.record_startup_failure(Path(repo), "hybrid", 3)
                     return 0
@@ -562,13 +567,15 @@ class DevFlagsTest(unittest.TestCase):
                  mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
                 code = profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui", ("--headless",))
         self.assertEqual(code, 3)
-        self.assertEqual(popen.call_args.kwargs["env"][profile_env.SESSION_HEADLESS_ENV], "1")
+        self.assertEqual(popen.call_args_list[0].kwargs["env"][profile_env.SESSION_HEADLESS_ENV], "1")
 
     def test_interactive_quit_keeps_the_runs_own_exit_code(self) -> None:
         self.patch_terminal(True)
         with tempfile.TemporaryDirectory() as repo:
 
             class Tui:
+                pid = 424242
+
                 def wait(self):
                     profile_env.record_startup_failure(Path(repo), "hybrid", 3)
                     return 0
@@ -578,7 +585,7 @@ class DevFlagsTest(unittest.TestCase):
                  mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
                 code = profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui")
         self.assertEqual(code, 0)
-        self.assertNotIn(profile_env.SESSION_HEADLESS_ENV, popen.call_args.kwargs["env"])
+        self.assertNotIn(profile_env.SESSION_HEADLESS_ENV, popen.call_args_list[0].kwargs["env"])
 
     def test_a_stale_failure_marker_does_not_fail_the_next_clean_run(self) -> None:
         self.patch_terminal(False)
@@ -604,11 +611,12 @@ class DevFlagsTest(unittest.TestCase):
     def test_the_environment_flag_selects_headless_without_a_terminal(self) -> None:
         self.patch_terminal(False)
         tui = mock.Mock(**{"wait.return_value": 0})
-        with mock.patch.dict(profile_env.os.environ, {"EFFIGY_MANAGED_HEADLESS": "1"}), \
-             mock.patch.object(profile_env.subprocess, "Popen", return_value=tui) as popen, \
-             mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
-        popen.assert_called_once()
+        down = mock.Mock(**{"wait.return_value": 0})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.dict(profile_env.os.environ, {"EFFIGY_MANAGED_HEADLESS": "1"}), \
+             mock.patch.object(profile_env.subprocess, "Popen", side_effect=[tui, down]) as popen:
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui"), 0)
+        self.assertEqual(popen.call_count, 2)
 
     def test_a_plain_run_without_a_terminal_refuses_before_anything_starts(self) -> None:
         self.patch_terminal(False)
@@ -625,39 +633,54 @@ class DevFlagsTest(unittest.TestCase):
 
     def test_detach_forwards_the_flag_and_leaves_the_stack_running(self) -> None:
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--detach",)), 0)
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui", ("--detach",)), 0)
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0][-2:], ["dev:hybrid:tui", "--detach"])
 
     def test_a_detach_that_fails_to_start_stops_what_it_started(self) -> None:
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(3), completed(), completed()]) as run:
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--detach",)), 3)
+        down = mock.Mock(**{"wait.return_value": 0})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(3), completed()]) as run, \
+             mock.patch.object(profile_env.subprocess, "Popen", return_value=down) as popen:
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui", ("--detach",)), 3)
         stops = [call.args[0][3:] for call in run.call_args_list[1:]]
-        self.assertEqual(stops, [["dev:hybrid:tui", "stop"], ["container", "hybrid", "down"]])
+        self.assertEqual(stops, [["dev:hybrid:tui", "stop"]])
+        self.assertEqual(popen.call_args.args[0][-3:], ["container", "hybrid", "down"])
 
     def test_stop_ends_the_run_then_the_profile(self) -> None:
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(0)]) as run:
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("stop",)), 0)
-        stops = [call.args[0][3:] for call in run.call_args_list]
-        self.assertEqual(stops, [["dev:hybrid:tui", "stop"], ["container", "hybrid", "down"]])
+        down = mock.Mock(**{"wait.return_value": 0})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run, \
+             mock.patch.object(profile_env.subprocess, "Popen", return_value=down) as popen:
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui", ("stop",)), 0)
+        self.assertEqual(run.call_args.args[0][3:], ["dev:hybrid:tui", "stop"])
+        self.assertEqual(popen.call_args.args[0][-3:], ["container", "hybrid", "down"])
 
     def test_stop_without_a_live_run_still_stops_the_profile(self) -> None:
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(1, err="no live run"), completed(0)]) as run:
-            self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
-        self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+        down = mock.Mock(**{"wait.return_value": 0})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed(1, err="no live run")), \
+             mock.patch.object(profile_env.subprocess, "Popen", return_value=down) as popen:
+            self.assertEqual(profile_env.stop_stack(Path(repo), "hybrid", "dev:hybrid:tui"), 0)
+        self.assertEqual(popen.call_args.args[0][-3:], ["container", "hybrid", "down"])
 
     def test_stop_runs_down_once_and_surfaces_its_failure(self) -> None:
         # No blanket retry: the owning stop runs `down` exactly once, and a
         # failed teardown (for example a gate timeout) is its exit code.
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(1, err="gate")]) as run:
-            self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 1)
-        self.assertEqual(run.call_count, 2)
-        self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+        down = mock.Mock(**{"wait.return_value": 1})
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run, \
+             mock.patch.object(profile_env.subprocess, "Popen", return_value=down) as popen:
+            self.assertEqual(profile_env.stop_stack(Path(repo), "hybrid", "dev:hybrid:tui"), 1)
+        run.assert_called_once()
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][-3:], ["container", "hybrid", "down"])
 
     def test_status_and_logs_pass_through_to_the_run(self) -> None:
         self.patch_terminal(False)
@@ -711,10 +734,11 @@ class VaultUnlockTest(unittest.TestCase):
     def test_locked_vault_unlocks_before_the_tui(self) -> None:
         order = []
         tui = mock.Mock(**{"wait.return_value": 0})
-        with mock.patch.object(profile_env, "vault_status", return_value="locked"), \
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env, "vault_status", return_value="locked"), \
              mock.patch.object(profile_env.subprocess, "Popen", side_effect=lambda *a, **k: order.append("tui") or tui), \
              mock.patch.object(profile_env.subprocess, "run", side_effect=lambda argv, **k: order.append(argv[3:]) or mock.Mock(returncode=0)):
-            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
+            self.assertEqual(profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui"), 0)
         self.assertEqual(order[0], ["secrets", "unlock"])
         self.assertEqual(order[1], "tui")
 
@@ -1075,7 +1099,8 @@ class TeardownOwnerRecordTest(unittest.TestCase):
             self.assertTrue(profile_env.write_teardown_owner(root, "hybrid", 4242, "tok-a", "start-a", "running"))
             self.assertEqual(
                 profile_env.read_teardown_owner(root, "hybrid"),
-                {"pid": 4242, "token": "tok-a", "pid_start": "start-a", "state": "running"},
+                {"pid": 4242, "token": "tok-a", "pid_start": "start-a", "state": "running",
+                 "down_pid": None, "down_pid_start": None, "down_started": False},
             )
             self.assertIsNone(profile_env.read_teardown_result(root, "hybrid", "tok-a"))
             self.assertTrue(profile_env.write_teardown_result(root, "hybrid", "tok-a", 5))
@@ -1109,6 +1134,23 @@ class TeardownOwnerRecordTest(unittest.TestCase):
         with mock.patch.object(profile_env, "process_start_token", return_value="old-process-start"):
             self.assertTrue(profile_env._owner_is_live(owner))
 
+    def test_owner_without_a_fingerprint_is_never_live(self) -> None:
+        pid = _sleeping_pid(self).pid
+        owner = {"pid": pid, "token": "t", "pid_start": None, "state": "running"}
+        with mock.patch.object(profile_env, "process_start_token", return_value="real-start"):
+            self.assertFalse(profile_env._owner_is_live(owner))
+
+    def test_claim_requires_a_fingerprint_and_a_verified_record(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            with mock.patch.object(profile_env, "process_start_token", return_value=None):
+                with self.assertRaisesRegex(profile_env.ProfileError, "fingerprint"):
+                    profile_env.claim_teardown_ownership(root, "hybrid")
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env, "write_teardown_owner", return_value=False):
+                with self.assertRaisesRegex(profile_env.ProfileError, "could not record"):
+                    profile_env.claim_teardown_ownership(root, "hybrid")
+
     def test_clear_ownership_forgets_owner_and_result(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
             root = Path(repo)
@@ -1126,21 +1168,27 @@ class TeardownStopOwnershipTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as repo:
             root = Path(repo)
             profile_env.write_teardown_owner(root, "hybrid", _dead_pid(), "tok-dead", "start", "running")
+            down = mock.Mock(**{"wait.return_value": 0})
             with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
-                 mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed()]) as run:
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run, \
+                 mock.patch.object(profile_env.subprocess, "Popen", return_value=down) as popen:
                 self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
-            self.assertEqual(run.call_count, 2)
-            self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+            run.assert_called_once()
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.args[0][-3:], ["container", "hybrid", "down"])
             self.assertEqual(profile_env.read_teardown_result(root, "hybrid", "tok-dead"), 0)
+            self.assertIsNone(profile_env.read_takeover_claim(root, "hybrid"))
 
     def test_reused_pid_owner_stop_takes_over(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
             root = Path(repo)
             profile_env.write_teardown_owner(root, "hybrid", _sleeping_pid(self).pid, "tok-reused", "old-start", "running")
+            down = mock.Mock(**{"wait.return_value": 7})
             with mock.patch.object(profile_env, "process_start_token", return_value="new-start"), \
-                 mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(7)]) as run:
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run, \
+                 mock.patch.object(profile_env.subprocess, "Popen", return_value=down):
                 self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 7)
-            self.assertEqual(run.call_count, 2)
+            run.assert_called_once()
 
     def test_replacement_run_is_neither_joined_nor_torn_down(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
@@ -1164,20 +1212,19 @@ class TeardownStopOwnershipTest(unittest.TestCase):
             pid = sleeper.pid
             profile_env.write_teardown_owner(root, "hybrid", pid, "tok-lost", "start", "running")
 
-            seen: list = []
-
-            def fake_run(*args, **_kwargs):
-                seen.append(args)
-                if len(seen) == 1:
-                    sleeper.kill()
-                    sleeper.wait()
+            def fake_run(*_args, **_kwargs):
+                sleeper.kill()
+                sleeper.wait()
                 return completed()
 
+            down = mock.Mock(**{"wait.return_value": 0})
             with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
-                 mock.patch.object(profile_env.subprocess, "run", side_effect=fake_run) as run:
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=fake_run) as run, \
+                 mock.patch.object(profile_env.subprocess, "Popen", return_value=down) as popen:
                 self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
-            self.assertEqual(run.call_count, 2)
-            self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+            run.assert_called_once()
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.args[0][-3:], ["container", "hybrid", "down"])
 
     def test_live_owner_that_never_finishes_surfaces_without_a_second_down(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
@@ -1189,6 +1236,74 @@ class TeardownStopOwnershipTest(unittest.TestCase):
                  mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
                 self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 1)
             run.assert_called_once()
+
+    def test_replacement_appearing_when_stop_saw_no_owner_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            pid = _sleeping_pid(self).pid
+
+            def managed_stop(*_args, **_kwargs):
+                profile_env.write_teardown_owner(root, "hybrid", pid, "tok-new", "start", "running")
+                return completed()
+
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=managed_stop) as run, \
+                 mock.patch.object(profile_env.subprocess, "Popen") as popen:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
+            run.assert_called_once()
+            popen.assert_not_called()
+
+    def test_failed_takeover_election_surfaces_without_running_down(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            with mock.patch.object(profile_env, "elect_takeover", side_effect=profile_env.ProfileError("no claim")), \
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run, \
+                 mock.patch.object(profile_env.subprocess, "Popen") as popen:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 1)
+            run.assert_called_once()
+            popen.assert_not_called()
+
+    def _headless_patches(self):
+        return (
+            mock.patch.object(profile_env.sys.stdin, "isatty", return_value=False),
+            mock.patch.object(profile_env.sys.stdout, "isatty", return_value=False),
+            mock.patch.object(profile_env.signal, "signal"),
+            mock.patch.object(profile_env, "process_start_token", return_value="test-start"),
+            mock.patch.dict(profile_env.os.environ, {"EFFIGY_MANAGED_HEADLESS": ""}),
+        )
+
+    def test_wrapper_replaced_mid_run_skips_its_teardown(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+
+            class Tui:
+                def wait(self):
+                    profile_env.write_teardown_owner(root, "hybrid", os.getpid(), "tok-new", "test-start", "running")
+                    return 4
+
+            down = mock.Mock(**{"wait.return_value": 0})
+            patches = self._headless_patches()
+            for patcher in patches:
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            with mock.patch.object(profile_env.subprocess, "Popen", side_effect=[Tui(), down]) as popen:
+                self.assertEqual(profile_env.run_dev(root, "hybrid", "dev:hybrid:tui", ("--headless",)), 4)
+            popen.assert_called_once()  # the child only: no `down` for the replacement's stack
+
+    def test_wrapper_surfaces_an_unpublishable_teardown_result(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            tui = mock.Mock(**{"wait.return_value": 0})
+            down = mock.Mock(**{"wait.return_value": 0})
+            patches = self._headless_patches()
+            for patcher in patches:
+                patcher.start()
+                self.addCleanup(patcher.stop)
+            with mock.patch.object(profile_env.subprocess, "Popen", side_effect=[tui, down]) as popen, \
+                 mock.patch.object(profile_env, "write_teardown_result", return_value=False):
+                with self.assertRaisesRegex(profile_env.ProfileError, "could not be recorded"):
+                    profile_env.run_dev(root, "hybrid", "dev:hybrid:tui", ("--headless",))
+            self.assertEqual(popen.call_count, 2)
 
 
 class TeardownFixtureTest(unittest.TestCase):
@@ -1219,6 +1334,7 @@ if len(args) >= 2 and args[0] == "container" and args[-1] == "down":
     code = MODE.get("down_exit", 0)
     if code:
         print("down failed: gate timeout", file=sys.stderr, flush=True)
+    record(["down-end"])
     sys.exit(code)
 if args and args[-1] == "stop":
     (CONTROL / "stop-requested").write_text("1")
@@ -1352,7 +1468,10 @@ sys.exit(MODE.get("tui_exit", 0))
         detached = self.start_dev("--detach", name="detach")
         self.assertEqual(self.wait_exit(detached), 0)
         self.assertEqual(self.down_count(), 0)
-        self.assertIsNone(profile_env.read_teardown_owner(self.repo, "hybrid"))
+        detached_owner = profile_env.read_teardown_owner(self.repo, "hybrid")
+        self.assertIsNotNone(detached_owner)
+        self.assertEqual(detached_owner["state"], "detached")
+        self.assertFalse(profile_env._owner_is_live(detached_owner))
         stopper = self.start_dev("stop", name="stopper")
         self.assertEqual(self.wait_exit(stopper), 0)
         self.assertEqual(self.down_count(), 1)
@@ -1387,6 +1506,58 @@ sys.exit(MODE.get("tui_exit", 0))
         self.assertEqual(self.wait_exit(stopper), 5)
         self.assertEqual(self.down_count(), 1)
         self.assertIn("down failed", (self.control / "wrapper.out").read_text(errors="replace"))
+
+    def test_concurrent_stops_of_a_detached_run_elect_one_teardown(self) -> None:
+        self.set_mode(down_barrier=True)
+        detached = self.start_dev("--detach", name="detach")
+        self.assertEqual(self.wait_exit(detached), 0)
+        stoppers = [self.start_dev("stop", name=f"stopper{i}") for i in range(2)]
+        self.wait_for(lambda: self.down_count() >= 1, stoppers[0])
+        time.sleep(0.5)
+        for stopper in stoppers:
+            self.assertIsNone(stopper.poll(), "one stop tears down, the other joins it")
+        (self.control / "release-down").write_text("1")
+        for stopper in stoppers:
+            self.assertEqual(self.wait_exit(stopper), 0)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_wrapper_killed_during_down_is_settled_before_takeover(self) -> None:
+        self.set_mode(down_barrier=True)
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), wrapper)
+        (self.control / "quit").write_text("1")
+        self.wait_for(lambda: self.down_count() >= 1, wrapper)
+        wrapper.kill()
+        wrapper.wait(timeout=10)
+        stopper = self.start_dev("stop", name="stopper")
+        time.sleep(0.5)
+        self.assertIsNone(stopper.poll(), "stopper must settle the in-flight down, not race it")
+        self.assertEqual(self.down_count(), 1)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(stopper), 0)
+        self.assertEqual(self.down_count(), 2)
+        calls = self.calls()
+        first_end = calls.index("down-end")
+        second_down = len(calls) - 1 - calls[::-1].index("container hybrid down")
+        self.assertLess(first_end, second_down)
+
+    def test_replacement_wrapper_claims_record_and_old_wrapper_skips_down(self) -> None:
+        self.set_mode(down_barrier=True)
+        first = self.start_dev("--headless", name="wrapper1")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), first)
+        self.wait_for(lambda: profile_env.read_teardown_owner(self.repo, "hybrid") is not None, first)
+        first_token = profile_env.read_teardown_owner(self.repo, "hybrid")["token"]
+        second = self.start_dev("--headless", name="wrapper2")
+        self.wait_for(
+            lambda: (profile_env.read_teardown_owner(self.repo, "hybrid") or {}).get("token") not in (None, first_token),
+            second,
+        )
+        (self.control / "quit").write_text("1")
+        self.wait_for(lambda: self.down_count() >= 1, second)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(first), 0)
+        self.assertEqual(self.wait_exit(second), 0)
+        self.assertEqual(self.down_count(), 1)
 
 
 if __name__ == "__main__":
