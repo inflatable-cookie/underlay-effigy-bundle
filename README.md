@@ -122,7 +122,6 @@ The whole-stack container session remains available as `dev:container`.
 effigy dev --headless        # follow the session as text
 effigy dev --detach          # return after the workloads launch
 effigy dev logs services     # look for [dev] ready
-effigy dev logs api --follow # follow a host process
 effigy dev status
 effigy dev:down              # stop the managed session and wait for cleanup
 ```
