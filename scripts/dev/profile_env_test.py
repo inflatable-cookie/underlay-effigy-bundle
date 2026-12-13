@@ -1407,6 +1407,41 @@ class TeardownStopOwnershipTest(unittest.TestCase):
             run.assert_called_once()
             popen.assert_not_called()
 
+    def test_joiner_keeps_failed_start_through_death_and_replacement(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            sleeper = _sleeping_pid(self)
+            profile_env.write_teardown_owner(
+                root, "hybrid", sleeper.pid, "tok-old", "start", "running", headless=True,
+            )
+
+            def managed_stop(*args, **_kwargs):
+                if args and args[0] and args[0][0] == "ps":
+                    return completed()
+                # The old wrapper snapshots its failed start under its own
+                # token, starts down, dies; the shim publishes 0; a
+                # replacement then claims the record and clears the marker.
+                profile_env.record_startup_failure(root, "hybrid", 3)
+                self.assertTrue(profile_env.write_failed_code(root, "hybrid", "tok-old", 3))
+                profile_env.write_teardown_owner(
+                    root, "hybrid", sleeper.pid, "tok-old", "start", "teardown",
+                    down_started=True, headless=True, failed_code=3,
+                )
+                self.assertTrue(profile_env.publish_teardown_result(root, "hybrid", "tok-old#down", 0))
+                sleeper.kill()
+                sleeper.wait()
+                profile_env.record_detached_run(root, "hybrid")
+                self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
+                return completed()
+
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=managed_stop) as run, \
+                 mock.patch.object(profile_env.subprocess, "Popen") as popen:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 3)
+            effigy_calls = [c for c in run.call_args_list if c.args[0] and c.args[0][0] != "ps"]
+            self.assertEqual(len(effigy_calls), 1)
+            popen.assert_not_called()
+
     def test_election_winner_rechecks_the_completed_result(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
             root = Path(repo)

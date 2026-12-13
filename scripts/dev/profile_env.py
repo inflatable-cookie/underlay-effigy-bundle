@@ -468,11 +468,31 @@ def teardown_owner_path(repo: Path, container: str) -> Path:
     return session_marker(repo, container).parent / f"teardown-{container}.json"
 
 
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:32]
+
+
 def teardown_result_path(repo: Path, container: str, token: str) -> Path:
     # One result file per token: a takeover publishes under both its claim
     # token and the run token, and both must stay readable afterwards.
-    digest = hashlib.sha256(token.encode()).hexdigest()[:32]
-    return session_marker(repo, container).parent / f"teardown-{container}.result-{digest}.json"
+    return session_marker(repo, container).parent / f"teardown-{container}.result-{_token_digest(token)}.json"
+
+
+def failed_code_path(repo: Path, container: str, token: str) -> Path:
+    return session_marker(repo, container).parent / f"teardown-{container}.failed-{_token_digest(token)}.json"
+
+
+def write_failed_code(repo: Path, container: str, token: str, code: int) -> bool:
+    return _write_json_atomic(failed_code_path(repo, container, token), {"token": token, "code": code})
+
+
+def read_failed_code(repo: Path, container: str, token: str) -> int:
+    """The failed-start code persisted under this run's token (0 if none)."""
+    value = _read_json_object(failed_code_path(repo, container, token))
+    if value is None or value.get("token") != token:
+        return 0
+    code = value.get("code")
+    return code if isinstance(code, int) and not isinstance(code, bool) and code > 0 else 0
 
 
 def takeover_claim_path(repo: Path, container: str) -> Path:
@@ -831,7 +851,9 @@ def _sweep_old_results(repo: Path, container: str) -> None:
     """
     parent = session_marker(repo, container).parent
     try:
-        candidates = list(parent.glob(f"teardown-{container}.result-*.json"))
+        candidates = list(parent.glob(f"teardown-{container}.result-*.json")) + list(
+            parent.glob(f"teardown-{container}.failed-*.json")
+        )
     except OSError:
         return
     for path in candidates:
@@ -964,10 +986,15 @@ def _preserved_outcome(repo: Path, container: str, owner: dict) -> int | None:
         return final
     shim = read_teardown_result(repo, container, f"{owner['token']}#down")
     if shim is not None:
-        # The failed-start code snapshotted into this run's own record at
-        # its teardown transition; the shared marker is only a fallback
-        # for records written before the snapshot existed.
-        failed = owner.get("failed_code") or (startup_failure(repo, container) if owner.get("headless") else 0)
+        # The failed-start code persisted under this run's token at its
+        # teardown transition (independent of the mutable owner record,
+        # which a replacement may already have overwritten); the owner
+        # record's snapshot and the shared marker are fallbacks.
+        failed = (
+            read_failed_code(repo, container, owner["token"])
+            or owner.get("failed_code")
+            or (startup_failure(repo, container) if owner.get("headless") else 0)
+        )
         return failed or shim
     return None
 
@@ -976,6 +1003,9 @@ def _failed_code_snapshot(repo: Path, container: str, before: dict | None) -> in
     """The failed-start code belonging to the run `before` describes."""
     if not before or not before.get("headless"):
         return 0
+    persisted = read_failed_code(repo, container, before["token"])
+    if persisted:
+        return persisted
     if before.get("failed_code"):
         return before["failed_code"]
     current = read_teardown_owner(repo, container)
@@ -1147,7 +1177,7 @@ def join_takeover_claim(repo: Path, container: str, claim: dict) -> int | None:
                 if token:
                     shim = read_teardown_result(repo, container, f"{token}#down")
                     if shim is not None:
-                        return (current_claim.get("failed_code") or (startup_failure(repo, container) if current_claim.get("include_failure") else 0) or shim)
+                        return (current_claim.get("failed_code") or (read_failed_code(repo, container, current_claim["run_token"]) if current_claim.get("run_token") else 0) or (startup_failure(repo, container) if current_claim.get("include_failure") else 0) or shim)
             return None
         if current["token"] != current_claim["token"]:
             current_claim = current
@@ -1167,7 +1197,7 @@ def join_takeover_claim(repo: Path, container: str, claim: dict) -> int | None:
             # re-electing and running a second `down` behind it.
             shim = read_teardown_result(repo, container, f"{current['token']}#down")
             if shim is not None:
-                return (current.get("failed_code") or (startup_failure(repo, container) if current.get("include_failure") else 0) or shim)
+                return (current.get("failed_code") or (read_failed_code(repo, container, current["run_token"]) if current.get("run_token") else 0) or (startup_failure(repo, container) if current.get("include_failure") else 0) or shim)
             return None
         if time.monotonic() >= deadline:
             raise ProfileError(
@@ -1329,6 +1359,11 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
             return failed or code
         if not hung_up:
             print(f"[dev] stopping `{container}`...", flush=True)
+        if failed and not write_failed_code(repo, container, owner_token, failed):
+            raise ProfileError(
+                f"could not record the failed-start code for `{container}` under this run; "
+                "refusing an uncoordinated `down`"
+            )
         if not write_teardown_owner(
             repo, container, os.getpid(), owner_token, owner_pid_start, "teardown",
             down_started=True, headless=headless, failed_code=failed,
@@ -1491,7 +1526,7 @@ def _take_over_teardown(repo: Path, container: str, token: str | None,
                     else:
                         shim_result = read_teardown_result(repo, container, f"{token}#down")
                         if shim_result is not None:
-                            early_code = failed_code or (startup_failure(repo, container) if include_failure else 0) or shim_result
+                            early_code = failed_code or (read_failed_code(repo, container, token) if token else 0) or (startup_failure(repo, container) if include_failure else 0) or shim_result
                         elif current_owner is not None and current_owner["token"] == token and current_owner["publish_failed"]:
                             early_code = 1
                 if early_code is None:
@@ -1524,7 +1559,7 @@ def _take_over_teardown(repo: Path, container: str, token: str | None,
         down_code = wait_down_child(down_child)
         code = down_code
         if include_failure:
-            code = failed_code or startup_failure(repo, container) or code
+            code = failed_code or (read_failed_code(repo, container, token) if token else 0) or startup_failure(repo, container) or code
         published = True
         if token and token != claim["token"]:
             published = publish_teardown_result(repo, container, token, code)
