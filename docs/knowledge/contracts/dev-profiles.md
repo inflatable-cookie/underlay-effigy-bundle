@@ -212,7 +212,8 @@ redirects.
 `--headless` follows the same run as text and stops the stack when it ends,
 `--detach` starts it in the background and returns while the stack keeps running
 (a start that fails stops what it started), `status` and `logs` read the run, and
-`stop` stops the run and then the profile. Quitting or stopping the managed run
+`stop` stops the run and then leaves exactly one owner to tear the profile
+down. Quitting or stopping the managed run
 alone leaves the containers and host listeners up, which is why `dev:hybrid:down`
 and `dev:down` stop the run first. With no terminal and none of those, the
 session refuses with exit 2 before starting or stopping anything, naming
@@ -224,6 +225,57 @@ fix. `dev:hybrid:release` takes the same arguments. When the start fails, a
 explicit stop follows), a `--detach` run ends promptly instead of idling, and
 the interactive TUI keeps showing the failure until the operator quits; a
 successful start still exits 0 when stopped.
+
+Exactly one teardown owner tears the profile down per checkout, environment
+and run. An attached wrapper (`--headless` or the interactive TUI) records
+ownership — wrapper PID, its start fingerprint and a run token — under
+`.effigy/runtime/profile-session/teardown-<container>.json` before the run
+starts, and on its exit, including signals and failed starts, runs
+`container <profile> down` exactly once and records the result beside it. An
+explicit stop (`dev:down`, `dev:hybrid:down`, `stop`) with a live attached
+wrapper requests the managed stop, then joins that cleanup and propagates
+the recorded result; it never issues a second `down` to race the wrapper for
+Effigy's environment gate. With no live wrapper — a `--detach` run, which
+records only its run token and never a live owner, or a wrapper that is
+absent or dead — the explicit stop owns the cleanup and runs `down` once.
+Concurrent stops elect exactly one takeover owner with an atomic claim; the
+others join its recorded result, and takeover wins are preserved under the
+run token so a late-starting stop finds the outcome instead of tearing down
+again — an elected winner rechecks that result under its claim before
+starting, so a first stop that finished in between is propagated, never
+repeated. A record whose PID is dead, whose start fingerprint no longer matches
+(a reused PID, or none recorded), or whose token a replacement run has
+overwritten is not a live owner, so the stop takes over instead of joining a
+stranger; a replacement token (attached or detached) appearing at any point
+is neither joined nor torn down, and an older wrapper exiting after a
+replacement likewise leaves the record and the replacement's stack alone.
+Record claims and teardown transitions are single locked, verified
+sections, so a replacement cannot slip between a check and its write. A
+new run's claim also waits for an already-started teardown to settle
+before it lands, so a replacement never starts while the old `down` is
+still acting on the same environment. Results are kept per run token and
+never deleted by a claim (only week-old files are swept), and a claim
+waits for a live old owner's final result before replacing its record,
+so a stop joining the old run still propagates its outcome — a failed
+teardown included — after the replacement has landed. The headless
+failed-start code is likewise persisted under the run's token at its
+teardown transition, independent of the mutable owner record, and the
+shared startup-failure marker is cleared only when a new claim lands, so
+owner loss and replacement cannot erase a failed start before its
+joiners read it.
+`down` itself runs in a short-lived child shim (`_down_child`) that
+publishes the `down` exit code under the run token: a wrapper or takeover
+winner killed mid-teardown still leaves its outcome recorded, and a
+successor settles the in-flight shim — by its recorded PID, or by observing
+the matching process when the PID record was lost — then propagates that
+outcome instead of discarding it behind a second `down`. Ownership, claim
+and result records are verified as written: a caller that cannot record or
+publish them refuses to start or to tear down uncoordinated, and a failed
+publication stays marked on the owner or claim record so joining callers
+surface the failure instead of electing a silent second teardown. There is no retry around `down`: a real teardown failure
+surfaces as a non-zero exit from whichever caller owns it, and a failed
+headless start still exits with its recorded failure code, from the wrapper
+and from a stop that joined it.
 
 `dev:hybrid:session` is the interactive form: a managed TUI with a
 `services` tab that runs `dev:hybrid` and shows the effective hosts, and one
@@ -491,7 +543,14 @@ The bundle keeps `proof:dev-profiles:public-origin` (helper security, opt-out,
 hook chaining and request/body preservation tests with bounded runner
 lifetime) and `test:profiles` (profile environment mapping, the native
 `HOST`/`PORT` exec seam through a fake nested selector, and release-server
-units, the `dev` flag handling and the fresh-test-storage cycle). `proof:bootstrap-sources` renders all three profiles and asserts the
+units, the `dev` flag handling, the one-teardown-owner lifecycle (both
+arrival orders behind a held `down`, detached ownership, concurrent-stop
+election, owner loss including a wrapper killed mid-`down` whose published
+outcome a takeover propagates without a second `down`, replacement runs
+(attached and detached), stale records, unverifiable records, publication
+failure seen by joiners and teardown-failure propagation) and the
+fresh-test-storage cycle).
+`proof:bootstrap-sources` renders all three profiles and asserts the
 API host process is the unchanged nested selector with its owning task,
 secrets, environment and declared readiness/route, and no second Python
 process or startup timer. The private-Effigy qualification harness
