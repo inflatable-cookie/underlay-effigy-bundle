@@ -307,6 +307,19 @@ run = [
 # non-default window sets both fields explicitly.
 {% set ui_setup_args %}"{{ inputs.dirs.front or '' }}" "{{ inputs.dirs.admin or '' }}" "{{ inputs.dirs.client or '' }}" "{{ inputs.dirs.ui or '' }}" "{% if inputs.sources.siblings %}{{ inputs.sources.underlay or '../underlay' }}{% endif %}" "{% if inputs.sources.siblings %}{{ inputs.sources.poodle or '../poodle' }}{% endif %}"{% endset %}
 {% set container_ui = [("front", inputs.dirs.front or "app-front", inputs.front_port, 6, 1), ("admin", inputs.dirs.admin or "app-admin", inputs.admin_port, 5, 2)] %}
+{# Service connections for the in-container Rust workloads, mirroring the
+   hybrid profile's `app_environment` service subset in profile_env.py
+   (pinned together by the fixture tests). Plain Compose service names
+   resolve in every checkout: a linked worktree scopes container DNS to its
+   own base domain, so the declared `postgres.<host>` name in a consumer's
+   committed config does not resolve inside the guest. The S3 public URL
+   stays the declared gateway name, as in the apps' container-mode default:
+   a known linked-worktree presign limit, waiting on effigy#1340 to make
+   `container hosts --json` resolvable inside the guest. Browser origins
+   are unchanged. #}
+{% set container_raw_project = inputs.project_name or resolved_project_name %}
+{% set container_bucket = (container_raw_project[:-4] if container_raw_project[-4:] == "-dev" else container_raw_project) ~ "-media" %}
+{% set container_env %}DATABASE_URL = "postgres://postgres:secret@postgres:5432/{{ inputs.databases|first }}", SMTP_HOST = "mailpit", SMTP_PORT = "1025", EFFIGY_PROFILE_BUCKET = "{{ container_bucket }}", EFFIGY_PROFILE_S3_ENDPOINT = "http://silo:9000", EFFIGY_PROFILE_S3_PUBLIC_URL = "https://{{ route_domain(inputs.host, inputs.routes.s3, 's3') }}", AWS_ACCESS_KEY_ID = "minioadmin", AWS_SECRET_ACCESS_KEY = "minioadmin", AWS_EC2_METADATA_DISABLED = "true"{% endset %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
 visibility = "internal"
 run_in = "either"
@@ -321,6 +334,7 @@ run = 'cd {repo}/{{ app[1] }} && exec env ENVIRONMENT=effigy bun "{{ bundle.root
 visibility = "internal"
 run_in = "either"
 run = 'cd {repo} && exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" "{{ inputs.dirs.api or "app-api" }}" "{{ sel_api }}/{{ workload }}"'
+env = { {{ container_env }} }
 
 {% endfor %}# The whole-stack container session. It is `dev` unless the consumer makes
 # the hybrid profile its default, in which case it stays as `dev:container`.
