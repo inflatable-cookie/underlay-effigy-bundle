@@ -118,6 +118,17 @@ routes = [
   { domain = "silo.{{ inputs.host }}", tls = true, port = 9001, service = "silo" },
 ]
 
+# These keys belong to the app processes (API, jobs, front/admin build, or the
+# generator script), not to any backing service or container entrypoint. Their
+# targets say so: `tasks` delivers them to a task's process through the managed
+# session's task secrets, and `rhai` lets the generator and the bootstrap scripts
+# read and write them. Without `containers`, a locked vault no longer gates a
+# backing-only `effigy container up` (or its DB auto-start), so an unattended
+# stack starts while the app secrets stay locked.
+#
+# A consumer `[secrets.keys.<name>]` override keeps its own targets: the bundle
+# only declares the shared runtime contract, and a consumer that needs a key in
+# a container entrypoint adds `containers` there itself.
 [secrets]
 backend = "effigy-vault"
 
@@ -127,47 +138,47 @@ generate = { rhai = "{{ bundle.root }}/scripts/generate-dev-secrets.rhai", run_i
 
 [secrets.keys.auth_jwt_private_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "JWT signing private key for local/API runtime."
 
 [secrets.keys.auth_jwt_public_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "JWT verification public key paired with AUTH_JWT_PRIVATE_KEY."
 
 [secrets.keys.auth_oauth_secret_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "OAuth refresh-token encryption key."
 
 [secrets.keys.encryption_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "Application encryption key for local/API runtime."
 
 [secrets.keys.aws_access_key_id]
 required = false
-targets = ["tasks", "containers", "artifacts", "rhai"]
+targets = ["tasks", "artifacts", "rhai"]
 description = "S3-compatible object-store access key id for media state/artifact workflows."
 
 [secrets.keys.aws_secret_access_key]
 required = false
-targets = ["tasks", "containers", "artifacts", "rhai"]
+targets = ["tasks", "artifacts", "rhai"]
 description = "S3-compatible object-store secret access key for media state/artifact workflows."
 
 [secrets.keys.ai_router_api_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "AI router API key when the AI runtime is enabled."
 
 [secrets.keys.smtp_password]
 required = false
-targets = ["tasks", "containers"]
+targets = ["tasks"]
 description = "SMTP password when real email delivery is enabled."
 
 [secrets.keys.auth_google_client_secret]
 required = false
-targets = ["tasks", "containers"]
+targets = ["tasks"]
 description = "Google OAuth client secret when Google login is enabled."
 
 # The bundle's `[secrets.vault].generate` hook (scripts/generate-dev-secrets.rhai)

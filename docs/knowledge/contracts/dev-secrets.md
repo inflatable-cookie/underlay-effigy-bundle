@@ -85,17 +85,49 @@ half exists and `--force` is absent, the script throws before any write
 other half alone would leave a mismatched pair. Either lone half with
 `--force` rotates both halves to a fresh matched pair.
 
-## Effigy request: per-container secret target scoping
+## Targets: app secrets ride the session's task delivery
 
-Effigy's secret targets name consumer kinds (`tasks`, `containers`, `rhai`,
-`deploy`, `artifacts`). They do not name containers or services. A `required`
-key with the `containers` target therefore gates every `container up`, including
-the auto-start behind DB-backed selectors, so a stack that needs only backing
-services cannot start unattended.
+Every key this bundle declares is an app-process key. Nothing in the dev stack
+reads it: the object store (Silo) uses its fixed `minioadmin` credentials, the
+bucket/CORS bootstrap script reads no vault key, Mailpit accepts unauthenticated
+mail, and the workspace container's entrypoint runs `sleep infinity`. The keys
+are therefore declared with the targets that actually reach their consumer:
 
-The request to Effigy is to scope `containers`-target secrets to named
-containers or services, so a required app-process key does not gate a
-backing-only `container up`. The planner routes it. Until Effigy ships it, this
-bundle changes no targets. The bundle's own app-process keys are optional, so
-the bundle does not block by default. A consumer that makes them `required`
-still gates every `container up`.
+| Keys | Targets |
+| --- | --- |
+| `auth_jwt_private_key`, `auth_jwt_public_key`, `auth_oauth_secret_key`, `encryption_key`, `ai_router_api_key` | `tasks`, `rhai` |
+| `aws_access_key_id`, `aws_secret_access_key` | `tasks`, `artifacts`, `rhai` |
+| `smtp_password`, `auth_google_client_secret` | `tasks` |
+
+None of them carries `containers`. `tasks` is what delivers an app secret: the
+managed dev session injects a task's targeted secrets into that task's process,
+so `dev:container` and `dev:container:release` (including the nested
+`guest-oxide.sh` build and the API/jobs children) hand every app key to the API
+and jobs processes. The container's PID 1 and the backing services never see
+them, which is the intent: no backing service reads an app secret.
+
+Two consequences an operator sees:
+
+- A required app key no longer gates a backing-only start. A locked vault, or a
+  lone JWT half, still refuses a `secrets = "required"` session before it
+  starts, but `effigy container up --detach` and the DB auto-start behind a
+  DB-backed selector run unattended.
+- The hybrid profiles are unchanged: their API, jobs, front and admin host
+  processes run through `profile:api`/`profile:jobs` and the listener commands,
+  which are ordinary tasks, so they keep receiving the same keys.
+
+A consumer `[secrets.keys.<name>]` override keeps its own targets. The bundle
+declares only the shared Underlay runtime contract, so a consumer that also
+needs one of these keys in a container entrypoint adds `containers` to its own
+declaration. Dropping it there is the consumer's call, not the bundle's.
+
+## Retargeting a running stack
+
+A running stack keeps the `runtime.env`/`runtime.json` files it was started
+with. Retargeting the bundle while it runs can leave those old files mounted,
+so an app process keeps seeing a key the new targets no longer name. Effigy
+#1332 and later refuses that reapply and tells you to stop the stack first; the
+published 0.18.3 does not, so a consumer moving to these targets stops the
+stack before `effigy bundle sync` — see
+[Refreshing the locked bundle](../../../README.md#refreshing-the-locked-bundle)
+for the step.
