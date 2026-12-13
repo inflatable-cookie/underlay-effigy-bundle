@@ -498,7 +498,9 @@ env = { {{ hybrid_env }} }
 
 # The hybrid TUI: a services tab that starts the profile, and one tab per
 # host process following its log. `dev:hybrid:session` wraps it so quitting
-# always stops the stack.
+# always stops the stack. The services tab ends the run when it exits
+# (`shutdown_on_exit`): headless it exits promptly on a failed start, which
+# is what fails the run instead of idling until somebody stops it.
 [tasks."dev:hybrid:tui"]
 visibility = "internal"
 group = "Maintenance"
@@ -506,7 +508,7 @@ description = "Internal TUI layout for the hybrid dev session"
 mode = "tui"
 run_in = "host"
 concurrent = [
-  { name = "services", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session hybrid --start dev:hybrid', start = 1, tab = 5 },
+  { name = "services", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session hybrid --start dev:hybrid', start = 1, tab = 5, shutdown_on_exit = true },
   { name = "front", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid front', start = 2, tab = 1 },
   { name = "admin", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid admin', start = 3, tab = 2 },
   { name = "api", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid api', start = 4, tab = 3 },
@@ -535,7 +537,7 @@ description = "Internal TUI layout for the hybrid-release dev session"
 mode = "tui"
 run_in = "host"
 concurrent = [
-  { name = "services", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session hybrid-release --start dev:hybrid:release:up', start = 1, tab = 5 },
+  { name = "services", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session hybrid-release --start dev:hybrid:release:up', start = 1, tab = 5, shutdown_on_exit = true },
   { name = "front", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release front', start = 2, tab = 1 },
   { name = "admin", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release admin', start = 3, tab = 2 },
   { name = "api", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release api', start = 4, tab = 3 },

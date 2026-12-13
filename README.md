@@ -180,6 +180,12 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   printing the plan.
 - `dev:down` and `dev:hybrid:down` stop the managed run as well as the profile's
   containers.
+- A hybrid session whose start fails (`container hybrid up` or the object-store
+  bootstrap) exits non-zero under `--headless` as soon as the failure is known,
+  and still exits non-zero when an explicit stop follows it, instead of idling
+  until stopped and reporting success. The interactive TUI is unchanged: it
+  shows the failure and waits for the operator to quit. A session that started
+  successfully still exits 0 when stopped.
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.
