@@ -190,20 +190,33 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   until stopped and reporting success. The interactive TUI is unchanged: it
   shows the failure and waits for the operator to quit. A session that started
   successfully still exits 0 when stopped.
+- The bundle's own secret keys no longer carry the `containers` target, so a
+  locked vault does not block a backing-only `effigy container up --detach` or
+  the DB auto-start behind a DB-backed selector. App secrets still reach the API
+  and jobs processes, now through the managed session's task delivery. Stop the
+  stack before you sync (see [Refreshing the locked bundle](#refreshing-the-locked-bundle)).
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.
 
+### Refreshing the locked bundle
+
 On an existing checkout, refresh the locked bundle before you set or check a
 new input. Pulling the consumer repo does not move its locked bundle, and
 `stale: false` only means the declaration matches the lock. With Effigy 0.18.3
-or later, on the host:
+or later, on the host — and with the stack stopped, because a stack retargeted
+while it runs can keep its old `runtime.env`/`runtime.json` mounted (see
+[retargeting a running stack](docs/knowledge/contracts/dev-secrets.md#retargeting-a-running-stack)):
 
 ```sh
+effigy container down      # or `effigy dev:down` for a hybrid session
 effigy bundle sync
 effigy bundle inspect     # confirm 13859e4e or a descendant
 effigy dev:test --help
 ```
+
+Newer Effigy refuses a retargeted-but-running reapply with that guidance
+(Effigy #1332); the published 0.18.3 does not, so stop the stack yourself.
 
 ### Test stack
 
@@ -341,8 +354,33 @@ The bundle declares the shared Underlay runtime secret contract, including:
 - `encryption_key`
 - `aws_access_key_id`
 - `aws_secret_access_key`
+- `ai_router_api_key`
 - `smtp_password`
 - `auth_google_client_secret`
+
+Every one of them belongs to an app process. No backing service or container
+entrypoint reads them: Silo uses its fixed `minioadmin` credentials, the
+bucket/CORS bootstrap script reads no vault key, Mailpit takes unauthenticated
+mail, and the workspace container runs `sleep infinity`. They are therefore
+declared with `tasks` (plus `rhai`, and `artifacts` for the object-store pair)
+and never with `containers`.
+
+That is how they reach the app: the managed dev session delivers a task's
+targeted secrets to that task's process, so `dev:container` and
+`dev:container:release` — including the nested build and the API and jobs
+children — hand every key to the API and jobs processes through task delivery,
+not through the container environment. Container PID 1 and the backing services
+get none of them, so a locked vault no longer blocks `effigy container up
+--detach` or the DB auto-start behind a DB-backed selector. A `secrets =
+"required"` session still refuses before it starts while the vault is locked or
+holds a lone JWT half. The hybrid profiles are unchanged: their host processes
+run as ordinary tasks and keep receiving the same keys.
+
+A consumer `[secrets.keys.<name>]` override keeps its own targets. The bundle
+declares only the shared contract, so a consumer that needs one of these keys in
+a container entrypoint adds `containers` in its own declaration; the bundle
+does not put it back. The full table and the reasoning are in the
+[dev secrets contract](docs/knowledge/contracts/dev-secrets.md#targets-app-secrets-ride-the-sessions-task-delivery).
 
 App-specific secrets should stay in the consuming repo.
 
@@ -408,6 +446,6 @@ to your own hook still works, but it replaces the bundle generator, so nothing
 runs `secrets:generate-extra`. Effigy prints no warning. To keep the bundle keys
 and add your own, drop the override and set `generate_extra`.
 
-The hook's ordering, failure recovery and the container-target request to Effigy
-are in [dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check
-the hook with `effigy proof:secrets-generate`.
+The hook's ordering and failure recovery are in
+[dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check the hook
+with `effigy proof:secrets-generate`.

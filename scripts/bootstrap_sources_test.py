@@ -539,6 +539,48 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("unsupported ui setup target", proc.stdout + proc.stderr)
 
+    # 10. Every bundle secret key is an app-process key: `tasks` (plus `rhai`,
+    # and `artifacts` for the object-store pair) and never `containers`. That is
+    # what lets a locked vault start a backing-only stack unattended while the
+    # managed session's task delivery still carries the keys to the API and jobs
+    # processes.
+    APP_SECRET_TARGETS = {
+        "auth_jwt_private_key": ["tasks", "rhai"],
+        "auth_jwt_public_key": ["tasks", "rhai"],
+        "auth_oauth_secret_key": ["tasks", "rhai"],
+        "encryption_key": ["tasks", "rhai"],
+        "ai_router_api_key": ["tasks", "rhai"],
+        "aws_access_key_id": ["tasks", "artifacts", "rhai"],
+        "aws_secret_access_key": ["tasks", "artifacts", "rhai"],
+        "smtp_password": ["tasks"],
+        "auth_google_client_secret": ["tasks"],
+    }
+
+    def test_bundle_secret_keys_never_render_a_containers_target(self) -> None:
+        eff = self.fixture().effective()
+        keys = eff["secrets"]["keys"]
+        for name, targets in self.APP_SECRET_TARGETS.items():
+            self.assertIn(name, keys, name)
+            self.assertEqual(keys[name]["targets"], targets, name)
+        for name, declaration in keys.items():
+            self.assertNotIn("containers", declaration["targets"], f"`{name}` still targets containers")
+        # Delivery is the session's, not the container's environment: the
+        # containerized dev session must still require secrets so its tasks get them.
+        self.assertEqual(eff["tasks"]["dev"]["secrets"], "required")
+
+    # 10a. A consumer `[secrets.keys.*]` override keeps its own targets; the
+    # bundle only declares the shared contract and never puts `containers` back.
+    def test_consumer_secret_key_override_keeps_its_own_targets(self) -> None:
+        extra = (
+            "\n[secrets.keys.encryption_key]\nrequired = false\n"
+            'targets = ["tasks", "containers", "rhai"]\n'
+            'description = "consumer override"\n'
+        )
+        keys = self.fixture(extra_toml=extra).effective()["secrets"]["keys"]
+        self.assertEqual(keys["encryption_key"]["targets"], ["tasks", "containers", "rhai"])
+        self.assertEqual(keys["encryption_key"]["description"], "consumer override")
+        self.assertEqual(keys["auth_jwt_private_key"]["targets"], ["tasks", "rhai"])
+
 
 if __name__ == "__main__":
     unittest.main()
