@@ -19,12 +19,18 @@ The shared secret keys are declared in `export.toml`; usage is in the
   reach the consumer's extra script as `args` there too.
 - `secrets:generate-extra` is `run = "true"` unless `secrets.generate_extra`
   names a Rhai script. The path is relative to the consumer repo.
-- The on-demand `secrets:generate-dev` task runs the same script as the hook,
-  so task arguments reach it: `effigy secrets:generate-dev` refills missing
-  keys, and `effigy secrets:generate-dev --force` rotates the bundle keys and
-  the consumer extra keys together. This is the supported full chain for a
-  consumer selector: run `effigy secrets:generate-dev{args}` (forwarding the
-  selector's own arguments) rather than forking the generator script.
+- The on-demand `secrets:generate-dev-bundle` task runs the same script as the
+  hook, so task arguments reach it: `effigy secrets:generate-dev-bundle`
+  refills missing keys, and `effigy secrets:generate-dev-bundle --force`
+  rotates the bundle keys and the consumer extra keys together. The `-bundle`
+  suffix is deliberate: a consumer `secrets:generate-dev` selector shadows a
+  bundle task of the same name, so a consumer that owns that selector keeps it
+  as a wrapper — a rhai step running
+  `task::run("secrets:generate-dev-bundle", args)` — that forwards its own
+  arguments instead of forking the generator script. The wrapper stays
+  in-process on purpose: a shell `effigy ...` step spawns a subprocess without
+  the vault passphrase, while `task::run` shares the vault context. That
+  wrapper is the supported full chain for a consumer selector.
 
 The hook stays one rhai step on purpose. `[manifest] extend = ["secrets"]`
 merges a consumer's `generate` table with the bundle's by key, not by executor
@@ -65,8 +71,9 @@ throwaway fixtures: the default chain, the extra generator, the required-task
 path, a consumer override, a missing extra script, the lone-half refusals and
 forced rotations (each rotated JWT pair is proved matched by comparing the
 public key carried in the private blob), argument delivery to the extra
-script, and the `secrets:generate-dev` full chain with and without `--force`.
-It uses a throwaway passphrase and starts no container.
+script, the `secrets:generate-dev-bundle` full chain with and without
+`--force`, and the same chain through a colliding consumer `secrets:generate-dev`
+wrapper. It uses a throwaway passphrase and starts no container.
 
 ## JWT pair rule
 

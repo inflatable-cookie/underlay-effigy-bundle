@@ -3,8 +3,8 @@
 
 Each case writes a nonsecret consumer fixture into a fresh mktemp root, points
 `[bundle].base` at this checkout, and runs `effigy secrets init` (or a probe
-task that needs the vault, or the `secrets:generate-dev` task) there with a
-throwaway passphrase. Nothing starts a
+task that needs the vault, or the `secrets:generate-dev-bundle` task) there
+with a throwaway passphrase. Nothing starts a
 container or touches a shared engine. It needs Effigy 0.18.3 or later on PATH.
 """
 
@@ -233,7 +233,7 @@ class SecretGenerateTest(unittest.TestCase):
         self.assertEqual(run(fx, "secrets", "unset", "auth_jwt_public_key").returncode, 0)
         self.assertEqual(run(fx, "secrets", "unset", "app_extra_key").returncode, 0)
 
-        proc = run(fx, "secrets:generate-dev")
+        proc = run(fx, "secrets:generate-dev-bundle")
         text = output(proc)
         self.assertNotEqual(proc.returncode, 0, text)
         self.assertIn("auth_jwt_public_key is missing", text)
@@ -251,7 +251,7 @@ class SecretGenerateTest(unittest.TestCase):
         self.assertEqual(run(fx, "secrets", "unset", "auth_jwt_private_key").returncode, 0)
         self.assertEqual(run(fx, "secrets", "unset", "app_extra_key").returncode, 0)
 
-        proc = run(fx, "secrets:generate-dev")
+        proc = run(fx, "secrets:generate-dev-bundle")
         text = output(proc)
         self.assertNotEqual(proc.returncode, 0, text)
         self.assertIn("auth_jwt_private_key is missing", text)
@@ -272,7 +272,7 @@ class SecretGenerateTest(unittest.TestCase):
                 before = digest(stored_value(fx, kept))
                 self.assertEqual(run(fx, "secrets", "unset", missing).returncode, 0)
 
-                proc = run(fx, "secrets:generate-dev", "--force")
+                proc = run(fx, "secrets:generate-dev-bundle", "--force")
                 text = output(proc)
                 self.assertEqual(proc.returncode, 0, text)
                 private = stored_value(fx, "auth_jwt_private_key")
@@ -291,7 +291,7 @@ class SecretGenerateTest(unittest.TestCase):
         bundle_before = digest(stored_value(fx, "encryption_key"))
         self.assertIsNotNone(extra_before)
 
-        proc = run(fx, "secrets:generate-dev", "--force")
+        proc = run(fx, "secrets:generate-dev-bundle", "--force")
         text = output(proc)
         self.assertEqual(proc.returncode, 0, text)
         self.assertNotEqual(digest(stored_value(fx, "app_extra_key")), extra_before)
@@ -301,23 +301,23 @@ class SecretGenerateTest(unittest.TestCase):
     def test_arguments_reach_the_extra_script(self) -> None:
         fx = self.extra_fixture()
         self.assertEqual(run(fx, "secrets", "init").returncode, 0)
-        plain = output(run(fx, "secrets:generate-dev"))
+        plain = output(run(fx, "secrets:generate-dev-bundle"))
         self.assertNotIn("[probe-extra] saw-force", plain)
-        forced = output(run(fx, "secrets:generate-dev", "--force"))
+        forced = output(run(fx, "secrets:generate-dev-bundle", "--force"))
         self.assertIn("[probe-extra] saw-force", forced)
 
-    # 12. The documented full chain, run the way a consumer runs it: the
-    #     `secrets:generate-dev` selector fills a missing vault, and the same
-    #     selector with --force rotates everything to a fresh matched pair.
+    # 12. The documented full chain: the `secrets:generate-dev-bundle` task
+    #     fills a missing vault, and the same task with --force rotates
+    #     everything to a fresh matched pair.
     def test_generate_dev_task_runs_the_full_chain(self) -> None:
         fx = self.extra_fixture()
         eff = fx.effective()
-        generate_dev = eff["tasks"]["secrets:generate-dev"]
+        generate_dev = eff["tasks"]["secrets:generate-dev-bundle"]
         self.assertEqual(generate_dev["run_in"], "host")
         self.assertEqual(len(generate_dev["run"]), 1)
         self.assertTrue(generate_dev["run"][0]["rhai"].endswith("scripts/generate-dev-secrets.rhai"))
 
-        proc = run(fx, "secrets:generate-dev")
+        proc = run(fx, "secrets:generate-dev-bundle")
         text = output(proc)
         self.assertEqual(proc.returncode, 0, text)
         for name in GENERATED | {"app_extra_key"}:
@@ -327,6 +327,58 @@ class SecretGenerateTest(unittest.TestCase):
         public = stored_value(fx, "auth_jwt_public_key")
         assert private is not None and public is not None
         self.assertTrue(jwt_pair_matches(private, public))
+
+        before = {name: digest(stored_value(fx, name)) for name in ("auth_jwt_private_key", "encryption_key", "app_extra_key")}
+        proc = run(fx, "secrets:generate-dev-bundle", "--force")
+        text = output(proc)
+        self.assertEqual(proc.returncode, 0, text)
+        self.assertIn("[probe-extra] saw-force", text)
+        for name, old in before.items():
+            with self.subTest(name=name):
+                self.assertIsNotNone(stored_value(fx, name), name)
+                self.assertNotEqual(digest(stored_value(fx, name)), old, name)
+        rotated_private = stored_value(fx, "auth_jwt_private_key")
+        rotated_public = stored_value(fx, "auth_jwt_public_key")
+        assert rotated_private is not None and rotated_public is not None
+        self.assertTrue(jwt_pair_matches(rotated_private, rotated_public))
+
+    # 13. A consumer that already owns `secrets:generate-dev` (Acowtancy does)
+    #     keeps it as a wrapper forwarding `{args}` to the bundle task. The
+    #     wrapper shadows the bundle name without breaking the chain: the
+    #     consumer selector fills a missing vault, and with --force it rotates
+    #     everything, including the extra key.
+    def test_consumer_wrapper_selector_runs_the_full_chain(self) -> None:
+        fx = self.fixture(
+            inputs={"secrets.generate_extra": "scripts/extra-secrets.rhai"},
+            extra_toml=(
+                APP_EXTRA_KEY
+                + "\n[tasks.\"secrets:generate-dev\"]\n"
+                + "run = [{ rhai = \"scripts/forward-dev-secrets.rhai\" }]\n"
+                + "run_in = \"host\"\n"
+            ),
+        )
+        (fx.consumer / "scripts").mkdir()
+        (fx.consumer / "scripts" / "extra-secrets.rhai").write_text(EXTRA_SCRIPT, encoding="utf-8")
+        # The wrapper stays in-process so it shares the vault context: a shell
+        # `effigy ...` step would spawn a subprocess without the passphrase.
+        (fx.consumer / "scripts" / "forward-dev-secrets.rhai").write_text(
+            'task::run("secrets:generate-dev-bundle", args);\n', encoding="utf-8"
+        )
+        eff = fx.effective()
+        # The consumer selector wins the name, and the bundle task stays whole.
+        wrapper_run = eff["tasks"]["secrets:generate-dev"]["run"]
+        self.assertEqual(len(wrapper_run), 1)
+        self.assertEqual(wrapper_run[0]["rhai"], "scripts/forward-dev-secrets.rhai")
+        bundle_run = eff["tasks"]["secrets:generate-dev-bundle"]["run"]
+        self.assertEqual(len(bundle_run), 1)
+        self.assertTrue(bundle_run[0]["rhai"].endswith("scripts/generate-dev-secrets.rhai"))
+
+        proc = run(fx, "secrets:generate-dev")
+        text = output(proc)
+        self.assertEqual(proc.returncode, 0, text)
+        for name in GENERATED | {"app_extra_key"}:
+            with self.subTest(name=name):
+                self.assertIsNotNone(stored_value(fx, name), name)
 
         before = {name: digest(stored_value(fx, name)) for name in ("auth_jwt_private_key", "encryption_key", "app_extra_key")}
         proc = run(fx, "secrets:generate-dev", "--force")

@@ -183,11 +183,15 @@ run_in = "host"
 # Full dev-secret chain on demand: the same script as the `[secrets.vault].generate`
 # hook, as a task, so a consumer can refill missing keys and rotate with
 # `--force`. Task arguments reach the script as `args`, and the script forwards
-# them to `secrets:generate-extra`, so `effigy secrets:generate-dev --force`
-# rotates the bundle keys and the consumer extra keys together. `effigy secrets
-# init` (and a `secrets = "required"` task on a missing vault) runs the hook
-# with no arguments for the initial fill; use this task for `--force`.
-[tasks."secrets:generate-dev"]
+# them to `secrets:generate-extra`, so `effigy secrets:generate-dev-bundle
+# --force` rotates the bundle keys and the consumer extra keys together.
+# `effigy secrets init` (and a `secrets = "required"` task on a missing vault)
+# runs the hook with no arguments for the initial fill; use this task for
+# `--force`. The name stays out of the consumer's way on purpose: a consumer
+# `secrets:generate-dev` selector shadows a bundle task of the same name, so
+# the bundle task carries the `-bundle` suffix and the consumer keeps its own
+# selector as a one-line wrapper (see the README) that forwards `{args}`.
+[tasks."secrets:generate-dev-bundle"]
 group = "Maintenance"
 description = "Generate the bundle dev secrets, then the consumer extra generator (pass --force to rotate)"
 run = [{ rhai = "{{ bundle.root }}/scripts/generate-dev-secrets.rhai" }]
