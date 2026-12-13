@@ -455,11 +455,14 @@ secrets do not reach composed child tasks.
   Server-side calls use `http://silo:9000` and are unaffected. An Effigy that
   predates effigy#1340 keeps the declared `s3.<host>` name and logs a warning.
   The bundle does not parse Effigy's private workspace-context schema.
-- Container front and admin dev servers accept the checkout's scoped app
-  hostnames through Vite's `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`. Vite
-  reads that variable; it is not an Effigy or bundle contract, so a Vite
-  that stops reading it brings back the 403 for scoped names. Underlay
-  Reference's Vite 8.2.2 reads it.
+- Container front and admin wrappers export the checkout's effective app
+  hostnames as the comma-separated `EFFIGY_PROFILE_ALLOWED_HOSTS` bundle
+  contract. Consumer dev-server configs must read this variable and add its
+  hostnames to their allowed-host list alongside the declared names. The
+  wrapper reads the effective names from `effigy container hosts --json`; when
+  that map is unavailable, the pane keeps its declared-host behavior and logs
+  a warning. Underlay Reference's front and admin Vite configs consume this
+  contract.
 - Reference's config discovery looks only in `./config` and `../config`, so
   its monorepo API falls back to code defaults in both container and hybrid
   mode; the supplied environment covers the runtime-critical values.

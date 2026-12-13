@@ -224,15 +224,14 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   not pass through these guest tasks, so it supplies its own service env on
   those tasks instead.
 - The whole-stack container sessions' front and admin dev panes run the
-  consumer's dev task through `scripts/dev/guest-ui-dev.sh`. A consumer's
-  Vite config lists its declared hosts in `server.allowedHosts`, so a linked
-  worktree's scoped names got a 403 from the dev server. The wrapper adds
-  this checkout's effective app hostnames through Vite's
-  `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` (comma-separated, appended to that
-  list), read from the guest host map. The pane now resolves its consumer
-  selector at run time, as the Rust panes already do; its setup slot is
-  unchanged. Without the host map the pane starts as before and logs a
-  warning. Hybrid's managed Vite listener already does the equivalent.
+  consumer's dev task through `scripts/dev/guest-ui-dev.sh`. The wrapper
+  exports the checkout's effective app hostnames, read from the guest host
+  map, as the comma-separated `EFFIGY_PROFILE_ALLOWED_HOSTS` bundle contract.
+  Consumer dev-server configs must read this variable and add its hostnames to
+  their allowed-host list alongside the declared hosts. The pane resolves its
+  consumer selector at run time, as the Rust panes already do; its setup slot
+  is unchanged. Without the host map the pane starts as before and logs a
+  warning. Hybrid's managed Vite listener already allows its effective host.
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.

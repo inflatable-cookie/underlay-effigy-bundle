@@ -394,9 +394,9 @@ run = "cd {repo} && bun install --frozen-lockfile"
         self.plan_session(fx)
 
     def test_container_dev_panes_pass_the_declared_app_hosts_to_the_guest_wrapper(self) -> None:
-        # Vite's allowedHosts in the consumer config names the declared hosts; the
-        # wrapper adds this checkout's scoped names from the guest host map. The
-        # panes keep their consumer selector and their setup slot.
+        # The consumer dev-server config reads EFFIGY_PROFILE_ALLOWED_HOSTS and
+        # adds these declared hosts plus the wrapper's effective scoped names.
+        # The panes keep their consumer selector and their setup slot.
         fx = self.fixture(inputs=self.ACOWTANCY_INPUTS)
         self.stub_session_tasks(fx)
         tasks = fx.effective()["tasks"]

@@ -2,7 +2,7 @@
 """Fixture tests for the container-mode guest wrappers.
 
 `guest-oxide.sh` (Rust workloads: S3 public origin) and `guest-ui-dev.sh`
-(front/admin dev panes: Vite allowed hosts) run against a fake `effigy` that
+(front/admin dev panes: consumer dev-server allowed hosts) run against a fake `effigy` that
 answers `container hosts --json` from a fixture file and echoes the environment
 it was started with. Stubs stand in for `bun` (runs node), `uname`, `flock` and
 `rustup`, so the Linux guest path runs on the host with no containers.
@@ -43,6 +43,7 @@ if [ "$1" = container ] && [ "$2" = hosts ] && [ "$3" = --json ]; then
   exit "$HOSTS_EXIT"
 fi
 printf 'S3=%s\\n' "${EFFIGY_PROFILE_S3_PUBLIC_URL-}"
+printf 'ALLOWED=%s\\n' "${EFFIGY_PROFILE_ALLOWED_HOSTS-}"
 printf 'VITE=%s\\n' "${__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS-}"
 printf 'ARGS=%s\\n' "$*"
 """
@@ -81,7 +82,10 @@ class GuestWrapperTest(unittest.TestCase):
     def env(self, hosts: dict) -> dict[str, str]:
         self.payload.write_text(json.dumps(hosts), encoding="utf-8")
         return {
-            **{k: v for k, v in os.environ.items() if not k.startswith("__VITE")},
+            **{
+                k: v for k, v in os.environ.items()
+                if not k.startswith("__VITE") and k != "EFFIGY_PROFILE_ALLOWED_HOSTS"
+            },
             "PATH": f"{self.bin}:{os.environ.get('PATH', '')}",
             "HOSTS_PAYLOAD": str(self.payload),
             "HOSTS_EXIT": "1" if hosts is REFUSED else "0",
@@ -132,15 +136,17 @@ class GuestWrapperTest(unittest.TestCase):
         out = self.ui(SCOPED)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn(
-            "VITE=api.acme-w1234abcd.test,acme-w1234abcd.test,admin.acme-w1234abcd.test",
+            "ALLOWED=api.acme-w1234abcd.test,acme-w1234abcd.test,admin.acme-w1234abcd.test",
             out.stdout,
         )
+        self.assertIn("VITE=\n", out.stdout)
         self.assertIn("ARGS=app-front/dev", out.stdout)
         self.assertEqual(out.stderr, "")
 
     def test_front_pane_starts_unchanged_with_a_warning_when_the_map_is_refused(self) -> None:
         out = self.ui(REFUSED)
         self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("ALLOWED=\n", out.stdout)
         self.assertIn("VITE=\n", out.stdout)
         self.assertIn("scoped hostnames unavailable", out.stderr)
         self.assertIn("ARGS=app-front/dev", out.stdout)
