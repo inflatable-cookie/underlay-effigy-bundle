@@ -338,25 +338,29 @@ class BootstrapSourcesTest(unittest.TestCase):
     def test_sessions_bind_effigys_environment_and_one_host_bootstrap(self) -> None:
         for mode, selector in (("hybrid", "dev"), ("container", "dev:hybrid:session")):
             with self.subTest(mode=mode):
-                eff = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.dev": mode}).effective()
+                fixture = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.dev": mode})
+                eff = fixture.effective()
                 tasks = eff["tasks"]
                 system = eff["systems"]["dev"]
                 self.assertNotIn("user", system)
                 self.assertNotIn("home", system)
                 workspaces = system["workspaces"]
                 self.assertEqual(workspaces[system["default_workspace"]], {"user": "dev", "home": "/home/dev"})
+                self.assertEqual(tasks["profile:session"]["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
                 for name, container in ((selector, "hybrid"), ("dev:hybrid:release", "hybrid-release")):
                     task = tasks[name]
                     self.assertEqual(task["mode"], "tui")
                     self.assertTrue(task["container_lifecycle"])
                     self.assertEqual(workspaces[task["workspace"]], {"container": container, "working_dir": "/tmp"})
                     self.assertEqual(task["secrets"], "required")
-                    self.assertEqual(task["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
                     (bootstrap,) = task["concurrent"]
                     self.assertEqual(bootstrap["run_in"], "host")
                     self.assertEqual(bootstrap["after"], ["environment"])
                     self.assertTrue(bootstrap["shutdown_on_exit"])
-                    self.assertTrue(bootstrap["run"].endswith(f'profile_env.py" session {container}'))
+                    self.assertEqual(bootstrap["task"], f"profile:session {container}")
+                    plan = envelope(["--plan", name], fixture.consumer)
+                    self.assertTrue(plan.get("ok"), plan.get("error"))
+                    self.assertIn("EFFIGY_PROFILE_BUCKET=", plan["result"]["command"])
                 self.assertTrue(tasks["dev:hybrid:down"]["run"].endswith(f"down hybrid --session {selector}"))
                 self.assertTrue(tasks["dev:hybrid:release:down"]["run"].endswith(
                     "down hybrid-release --session dev:hybrid:release"
