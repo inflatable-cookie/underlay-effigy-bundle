@@ -210,11 +210,19 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   guest tasks (`workspace:rust:api`, `workspace:rust:jobs`): `DATABASE_URL`
   at the plain `postgres` service name, `SMTP_HOST=mailpit` with port 1025,
   `EFFIGY_PROFILE_S3_ENDPOINT=http://silo:9000`, `EFFIGY_PROFILE_BUCKET`,
-  and the declared gateway S3 public URL. Environment wins over a
+  the declared gateway S3 public URL, and hybrid's S3 credentials
+  (`minioadmin`/`minioadmin`, metadata lookup disabled). Environment wins over a
   consumer's committed `config/effigy.toml`, so a linked worktree (whose
   container DNS is scoped to its own base domain) starts the API instead
   of failing DNS on the declared `postgres.<host>` URL. Browser-facing
-  origins are unchanged. A consumer session override that replaces the
+  origins are unchanged. Known limit: the container S3 public URL stays
+  the declared gateway name, so in a linked worktree browser-facing
+  presigned and public object URLs keep using `s3.<host>` instead of the
+  scoped name. That is the apps' previous container-mode fallback, so it
+  is no regression; it waits on effigy#1340 making
+  `effigy container hosts --json` resolvable inside the guest, after
+  which the guest wrapper can take the effective origin from that
+  supported command. A consumer session override that replaces the
   API/jobs panes with its own tasks does not pass through these guest
   tasks, so it supplies its own service env on those tasks instead.
 

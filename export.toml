@@ -313,11 +313,13 @@ run = [
    resolve in every checkout: a linked worktree scopes container DNS to its
    own base domain, so the declared `postgres.<host>` name in a consumer's
    committed config does not resolve inside the guest. The S3 public URL
-   stays the declared gateway name, as in the apps' container-mode default;
-   browser origins are unchanged. #}
+   stays the declared gateway name, as in the apps' container-mode default:
+   a known linked-worktree presign limit, waiting on effigy#1340 to make
+   `container hosts --json` resolvable inside the guest. Browser origins
+   are unchanged. #}
 {% set container_raw_project = inputs.project_name or resolved_project_name %}
 {% set container_bucket = (container_raw_project[:-4] if container_raw_project[-4:] == "-dev" else container_raw_project) ~ "-media" %}
-{% set container_env %}DATABASE_URL = "postgres://postgres:secret@postgres:5432/{{ inputs.databases|first }}", SMTP_HOST = "mailpit", SMTP_PORT = "1025", EFFIGY_PROFILE_BUCKET = "{{ container_bucket }}", EFFIGY_PROFILE_S3_ENDPOINT = "http://silo:9000", EFFIGY_PROFILE_S3_PUBLIC_URL = "https://{{ route_domain(inputs.host, inputs.routes.s3, 's3') }}"{% endset %}
+{% set container_env %}DATABASE_URL = "postgres://postgres:secret@postgres:5432/{{ inputs.databases|first }}", SMTP_HOST = "mailpit", SMTP_PORT = "1025", EFFIGY_PROFILE_BUCKET = "{{ container_bucket }}", EFFIGY_PROFILE_S3_ENDPOINT = "http://silo:9000", EFFIGY_PROFILE_S3_PUBLIC_URL = "https://{{ route_domain(inputs.host, inputs.routes.s3, 's3') }}", AWS_ACCESS_KEY_ID = "minioadmin", AWS_SECRET_ACCESS_KEY = "minioadmin", AWS_EC2_METADATA_DISABLED = "true"{% endset %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
 visibility = "internal"
 run_in = "either"
