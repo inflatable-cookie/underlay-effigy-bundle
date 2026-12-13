@@ -212,6 +212,8 @@ redirects.
 
 The environment and the session share a lifecycle. The hybrid task is bound
 to the `hybrid` workspace and lets Effigy start and settle that environment.
+Only the guest workspace declares the `dev` user and home. The hybrid
+workspaces run their workloads on the host and need no guest identity.
 The `services` workload runs on the host after the environment starts. It
 bootstraps the media bucket using the resolved profile environment, prints
 the effective hosts and `[dev] ready`, then waits for the session to end.

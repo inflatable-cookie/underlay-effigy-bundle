@@ -340,7 +340,11 @@ class BootstrapSourcesTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 eff = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.dev": mode}).effective()
                 tasks = eff["tasks"]
-                workspaces = eff["systems"]["dev"]["workspaces"]
+                system = eff["systems"]["dev"]
+                self.assertNotIn("user", system)
+                self.assertNotIn("home", system)
+                workspaces = system["workspaces"]
+                self.assertEqual(workspaces[system["default_workspace"]], {"user": "dev", "home": "/home/dev"})
                 for name, container in ((selector, "hybrid"), ("dev:hybrid:release", "hybrid-release")):
                     task = tasks[name]
                     self.assertEqual(task["mode"], "tui")
@@ -368,7 +372,7 @@ class BootstrapSourcesTest(unittest.TestCase):
         }).effective()
         system = eff["systems"]["custom"]
         self.assertEqual(system["default_workspace"], "hybrid")
-        self.assertEqual(system["workspaces"]["hybrid"], {})
+        self.assertEqual(system["workspaces"]["hybrid"], {"user": "dev", "home": "/home/dev"})
         binding = system["workspaces"][eff["tasks"]["dev"]["workspace"]]
         self.assertEqual(binding["container"], "hybrid")
 

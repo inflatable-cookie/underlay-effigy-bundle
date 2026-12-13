@@ -44,11 +44,11 @@ default = "{{ inputs.system_name }}"
 container = "{{ inputs.container_name }}"
 default_workspace = "{{ inputs.default_workspace }}"
 working_dir = "/workspace-root/{{ inputs.workspace_subdir }}"
-user = "dev"
-home = "/home/dev"
 mounts = []
 
 [systems.{{ inputs.system_name }}.workspaces.{{ inputs.default_workspace }}]
+user = "dev"
+home = "/home/dev"
 
 {% if inputs.profiles.enabled %}
 {% set hybrid_workspace = "hybrid-session" if inputs.default_workspace == "hybrid" else "hybrid" %}
