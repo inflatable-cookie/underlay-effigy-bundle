@@ -38,8 +38,12 @@ leave two executors beside a consumer's `rhai` and fail. Keep the default
 ## Replacing the hook
 
 A consumer that sets `[secrets.vault].generate` to its own `rhai` step replaces
-the bundle generator. The bundle's extra task and `secrets.generate_extra` are
-then not run. Existing consumers that replaced the hook keep working unchanged.
+the bundle generator. The override wins outright: the bundle generator is not
+run, and nothing runs `secrets:generate-extra`. A consumer with an override
+that also sets `secrets.generate_extra` therefore gets a silently inert input.
+Effigy prints no warning for it. Existing consumers that replaced the hook keep
+working unchanged. A consumer that wants the bundle keys and its own extra keys
+drops the override and sets `secrets.generate_extra` instead.
 
 ## Verification
 
@@ -48,13 +52,17 @@ throwaway fixtures: the default chain, the extra generator, the required-task
 path, a consumer override and a missing extra script. It uses a throwaway
 passphrase and starts no container.
 
-## Open: container-targeted secrets
+## Effigy request: per-container secret target scoping
 
 Effigy's secret targets name consumer kinds (`tasks`, `containers`, `rhai`,
 `deploy`, `artifacts`). They do not name containers or services. A `required`
 key with the `containers` target therefore gates every `container up`, including
-the auto-start behind DB-backed selectors, and a stack that needs only backing
-services cannot start unattended. The bundle's app-process keys are optional,
-so the bundle itself does not block; a consumer that makes them required does.
-Scoping that target per container needs an Effigy capability, or a change to
-which keys carry the `containers` target. Neither is decided here.
+the auto-start behind DB-backed selectors, so a stack that needs only backing
+services cannot start unattended.
+
+The request to Effigy is to scope `containers`-target secrets to named
+containers or services, so a required app-process key does not gate a
+backing-only `container up`. The planner routes it. Until Effigy ships it, this
+bundle changes no targets. The bundle's own app-process keys are optional, so
+the bundle does not block by default. A consumer that makes them `required`
+still gates every `container up`.

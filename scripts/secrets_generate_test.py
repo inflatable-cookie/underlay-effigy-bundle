@@ -145,25 +145,32 @@ class SecretGenerateTest(unittest.TestCase):
         self.assertIsNotNone(stored_value(fx, "encryption_key"))
 
     # 4. A consumer that replaces `generate` with its own hook still does so, unchanged.
+    #    The override also makes `generate_extra` inert: nothing runs the extra task.
     def test_consumer_generate_override_replaces_the_bundle_generator(self) -> None:
         fx = self.fixture(
+            inputs={"secrets.generate_extra": "scripts/extra-secrets.rhai"},
             extra_toml=(
                 "[secrets.vault]\n"
                 "generate = { rhai = \"scripts/own-secrets.rhai\", run_in = \"host\" }\n\n"
                 "[secrets.keys.own_key]\nrequired = false\ntargets = [\"rhai\"]\n"
+                + APP_EXTRA_KEY
             ),
         )
         (fx.consumer / "scripts").mkdir()
         (fx.consumer / "scripts" / "own-secrets.rhai").write_text(
             "secrets::set_many(#{ own_key: \"own-value\" });\n", encoding="utf-8"
         )
+        (fx.consumer / "scripts" / "extra-secrets.rhai").write_text(EXTRA_SCRIPT, encoding="utf-8")
         eff = fx.effective()
         self.assertEqual(set(eff["secrets"]["vault"]["generate"]), {"rhai", "run_in"})
 
         proc = run(fx, "secrets", "init")
-        self.assertEqual(proc.returncode, 0, output(proc))
+        text = output(proc)
+        self.assertEqual(proc.returncode, 0, text)
         self.assertEqual(stored_value(fx, "own_key"), "own-value")
         self.assertIsNone(stored_value(fx, "encryption_key"))
+        self.assertNotIn("[probe] bundle key visible to extra step", text)
+        self.assertIsNone(stored_value(fx, "app_extra_key"))
 
     # 5. A missing extra script fails the hook instead of skipping silently.
     def test_missing_extra_script_fails_the_hook(self) -> None:

@@ -361,8 +361,13 @@ generate_extra = "scripts/generate-app-secrets.rhai"
 
 The script runs after the bundle keys are stored. It adds its own keys with
 `secrets::set_many` and declares them under `[secrets.keys]` with the `rhai`
-target. Replacing `[secrets.vault].generate` with the consumer's own hook still
-works; it then skips the bundle generator and this input. The hook's ordering,
-failure recovery and the open container-target limit are in
-[dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check the hook
-with `effigy proof:secrets-generate`.
+target.
+
+**An override makes `generate_extra` inert.** Setting `[secrets.vault].generate`
+to your own hook still works, but it replaces the bundle generator, so nothing
+runs `secrets:generate-extra`. Effigy prints no warning. To keep the bundle keys
+and add your own, drop the override and set `generate_extra`.
+
+The hook's ordering, failure recovery and the container-target request to Effigy
+are in [dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check
+the hook with `effigy proof:secrets-generate`.
