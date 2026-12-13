@@ -304,10 +304,10 @@ routes, and tears down. The bundle adds no supervisor, allocator, startup
 timer or cleanup of its own.
 
 `scripts/dev/profile_env.py` reads `effigy container <name> hosts --json` and
-`status --json` and sets the variables Underlay apps already read:
-`PUBLIC_HOST`, `PUBLIC_SCHEME`, `PUBLIC_PORT`, `CORS_ORIGINS`, `COOKIE_DOMAIN`,
-`DATABASE_URL`, `SMTP_HOST` and `SMTP_PORT`, plus `EFFIGY_PROFILE_S3_ENDPOINT`
-and the public URLs the Vite adapter needs. It also sets `NODE_EXTRA_CA_CERTS`
+`status --json` and sets the variables Underlay apps read: `CORS_ORIGINS`,
+`COOKIE_DOMAIN`, `DATABASE_URL`, `SMTP_HOST` and `SMTP_PORT`, plus
+`EFFIGY_PROFILE_S3_ENDPOINT` and the `EFFIGY_PROFILE_*_PUBLIC_URL` values the
+Vite adapter needs. It also sets `NODE_EXTRA_CA_CERTS`
 to the gateway's CA (the private gateway's `ca/rootCA.pem`, else mkcert's
 root) unless already set, so host Node/Bun servers can call their API through
 the gateway; the workspace image installs that CA for container apps. Public names come from the

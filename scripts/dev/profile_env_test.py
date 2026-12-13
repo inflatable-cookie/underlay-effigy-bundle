@@ -19,6 +19,11 @@ DECLARED = {
     "s3": "s3.acme.test",
 }
 
+# Underlay deprecated the unprefixed public variables in 0.13 and removes its
+# compatibility bridge in the next minor; the profile supplies the
+# `EFFIGY_PROFILE_*_PUBLIC_URL` values instead.
+LEGACY_PUBLIC_NAMES = [f"PUBLIC_{part}" for part in ("HOST", "SCHEME", "PORT")]
+
 
 def route(kind: str, declared: str, effective: str, service: str | None = None) -> dict:
     entry = {"kind": kind, "declared": declared, "effective": effective, "service": service}
@@ -57,8 +62,11 @@ def report(scope: str = "") -> dict:
 class AppEnvironmentTest(unittest.TestCase):
     def test_primary_checkout_uses_declared_names(self) -> None:
         env = profile_env.app_environment(report(), STATUS, DECLARED, "acme")
-        self.assertEqual(env["PUBLIC_HOST"], "api.acme.test")
-        self.assertEqual(env["PUBLIC_PORT"], "443")
+        self.assertEqual(env["EFFIGY_PROFILE_API_PUBLIC_URL"], "https://api.acme.test")
+        self.assertEqual(env["EFFIGY_PROFILE_FRONT_PUBLIC_URL"], "https://acme.test")
+        self.assertEqual(env["EFFIGY_PROFILE_ADMIN_PUBLIC_URL"], "https://admin.acme.test")
+        for legacy in LEGACY_PUBLIC_NAMES:
+            self.assertNotIn(legacy, env)
         self.assertEqual(env["CORS_ORIGINS"], "https://acme.test,https://admin.acme.test")
         self.assertEqual(env["COOKIE_DOMAIN"], ".acme.test")
         self.assertEqual(env["DATABASE_URL"], "postgres://postgres:secret@127.0.0.1:11932/acme")
@@ -70,7 +78,7 @@ class AppEnvironmentTest(unittest.TestCase):
 
     def test_worktree_uses_effective_names_everywhere(self) -> None:
         env = profile_env.app_environment(report("-w1234abcd"), STATUS, DECLARED, "acme")
-        self.assertEqual(env["PUBLIC_HOST"], "api.acme-w1234abcd.test")
+        self.assertEqual(env["EFFIGY_PROFILE_API_PUBLIC_URL"], "https://api.acme-w1234abcd.test")
         self.assertEqual(env["COOKIE_DOMAIN"], ".acme-w1234abcd.test")
         for value in env.values():
             self.assertNotIn("//acme.test", value)
@@ -81,7 +89,7 @@ class AppEnvironmentTest(unittest.TestCase):
             if entry["kind"] == "http":
                 entry["origin"] += ":8443"
         env = profile_env.app_environment(moved, STATUS, DECLARED, "acme")
-        self.assertEqual(env["PUBLIC_PORT"], "8443")
+        self.assertEqual(env["EFFIGY_PROFILE_API_PUBLIC_URL"], "https://api.acme.test:8443")
         self.assertEqual(env["EFFIGY_PROFILE_GATEWAY_HTTPS_PORT"], "8443")
 
     def test_missing_route_or_alias_refuses(self) -> None:
@@ -129,8 +137,8 @@ else:
         "argv": args,
         "HOST": os.environ.get("HOST"),
         "PORT": os.environ.get("PORT"),
-        "PUBLIC_HOST": os.environ.get("PUBLIC_HOST"),
         "API_PUBLIC_URL": os.environ.get("EFFIGY_PROFILE_API_PUBLIC_URL"),
+        "legacy_public": sorted(k for k in os.environ if k.startswith("PUBLIC_")),
     }
     with open(__OUT__, "w", encoding="utf-8") as handle:
         json.dump(record, handle)
@@ -199,6 +207,10 @@ else:
                 for key, value in os.environ.items()
                 if not key.startswith(("EFFIGY_INTERNAL_", "EFFIGY_MANAGED_HOST_"))
             }
+            # An ambient value would mask the check below; the profile is the
+            # only thing that could set these for the selector.
+            for legacy in LEGACY_PUBLIC_NAMES:
+                env.pop(legacy, None)
             env.update({
                 "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                 "EFFIGY_PROFILE_REPO": root,
@@ -223,8 +235,8 @@ else:
 
         self.assertEqual(selector["argv"], ["profile:api"])
         self.assertEqual((selector["HOST"], selector["PORT"]), ("127.0.0.1", "43123"))
-        self.assertEqual(selector["PUBLIC_HOST"], "api.acme.test")
         self.assertEqual(selector["API_PUBLIC_URL"], "https://api.acme.test")
+        self.assertEqual(selector["legacy_public"], [])
         self.assertEqual((task["HOST"], task["PORT"]), ("127.0.0.1", "43123"))
 
 
@@ -368,7 +380,7 @@ class DevTestCycleTest(unittest.TestCase):
         self.assertEqual(list(wait.call_args.kwargs["probes"]), ["postgres"])
         env = run.call_args.kwargs["env"]
         self.assertEqual(env["DATABASE_URL"], "postgres://postgres:secret@127.0.0.1:11932/acme")
-        for name in ("SMTP_HOST", "EFFIGY_PROFILE_S3_ENDPOINT", "PUBLIC_HOST", "CORS_ORIGINS"):
+        for name in ("SMTP_HOST", "EFFIGY_PROFILE_S3_ENDPOINT", "CORS_ORIGINS"):
             self.assertNotIn(name, env)
 
 
