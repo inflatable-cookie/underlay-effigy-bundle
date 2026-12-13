@@ -312,11 +312,12 @@ run = [
    (pinned together by the fixture tests). Plain Compose service names
    resolve in every checkout: a linked worktree scopes container DNS to its
    own base domain, so the declared `postgres.<host>` name in a consumer's
-   committed config does not resolve inside the guest. The S3 public URL
-   stays the declared gateway name, as in the apps' container-mode default:
-   a known linked-worktree presign limit, waiting on effigy#1340 to make
-   `container hosts --json` resolvable inside the guest. Browser origins
+   committed config does not resolve inside the guest. The S3 public URL is
+   the declared gateway name here; `guest-oxide.sh` swaps in this checkout's
+   effective origin from the guest's `container hosts --json` (effigy#1340),
+   so linked-worktree presigned URLs use the scoped name. Browser origins
    are unchanged. #}
+{% set container_app_hosts %}"{{ route_domain(inputs.host, inputs.routes.api, 'api') }}" "{{ route_domain(inputs.host, inputs.routes.front, '') }}" "{{ route_domain(inputs.host, inputs.routes.admin, 'admin') }}"{% endset %}
 {% set container_raw_project = inputs.project_name or resolved_project_name %}
 {% set container_bucket = (container_raw_project[:-4] if container_raw_project[-4:] == "-dev" else container_raw_project) ~ "-media" %}
 {% set container_env %}DATABASE_URL = "postgres://postgres:secret@postgres:5432/{{ inputs.databases|first }}", SMTP_HOST = "mailpit", SMTP_PORT = "1025", EFFIGY_PROFILE_BUCKET = "{{ container_bucket }}", EFFIGY_PROFILE_S3_ENDPOINT = "http://silo:9000", EFFIGY_PROFILE_S3_PUBLIC_URL = "https://{{ route_domain(inputs.host, inputs.routes.s3, 's3') }}", AWS_ACCESS_KEY_ID = "minioadmin", AWS_SECRET_ACCESS_KEY = "minioadmin", AWS_EC2_METADATA_DISABLED = "true"{% endset %}
@@ -347,8 +348,8 @@ secrets = "required"
 gateway = true
 health_wait = true
 concurrent = [
-  { name = "front", task = "{{ sel_front }}/dev", setup = [{ task = "workspace:front:prepare" }], start = 6, tab = 1 },
-  { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ task = "workspace:admin:prepare" }], start = 5, tab = 2 },
+  { name = "front", run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-ui-dev.sh" "{{ sel_front }}/dev" {{ container_app_hosts }}', setup = [{ task = "workspace:front:prepare" }], start = 6, tab = 1 },
+  { name = "admin", run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-ui-dev.sh" "{{ sel_admin }}/dev" {{ container_app_hosts }}', setup = [{ task = "workspace:admin:prepare" }], start = 5, tab = 2 },
   { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
   { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },

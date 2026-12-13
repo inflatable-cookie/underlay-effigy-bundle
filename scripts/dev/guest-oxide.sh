@@ -47,4 +47,18 @@ mkdir -p "$bin_dir"
 ) 9>"$bin_dir/provision.lock"
 
 export PATH="$bin_dir:$PATH"
+
+# Browser-facing presigned and public object URLs need the checkout's effective
+# S3 origin: a linked worktree scopes the declared gateway name. Read it from
+# the supported guest host map. Without a readable map (an Effigy that predates
+# effigy#1340), keep the declared value and say so.
+if [ -n "${EFFIGY_PROFILE_S3_PUBLIC_URL:-}" ]; then
+    guest_hosts="$(dirname "$0")/guest-hosts.mjs"
+    if effective_s3=$(bun "$guest_hosts" s3-origin "$EFFIGY_PROFILE_S3_PUBLIC_URL"); then
+        export EFFIGY_PROFILE_S3_PUBLIC_URL="$effective_s3"
+    else
+        printf '%s\n' '[warn] keeping declared EFFIGY_PROFILE_S3_PUBLIC_URL: effective origin unavailable in this guest' >&2
+    fi
+fi
+
 exec effigy "$@"

@@ -450,8 +450,8 @@ class ContainerEnvironmentTest(unittest.TestCase):
         self.assertEqual(container["EFFIGY_PROFILE_S3_ENDPOINT"], f"http://silo:{profile_env.S3_PORT}")
         self.assertTrue(hybrid["EFFIGY_PROFILE_S3_ENDPOINT"].startswith("http://127.0.0.1:"))
         # Allowlisted public-name difference: hybrid takes the effective
-        # scoped origin; container mode keeps the declared name (known
-        # linked-worktree presign limit, waiting on effigy#1340).
+        # scoped origin; the container baseline is the declared name, which
+        # guest-oxide.sh replaces with the guest's effective origin (effigy#1340).
         self.assertEqual(hybrid["EFFIGY_PROFILE_S3_PUBLIC_URL"], "https://s3.acme-w1234abcd.test")
         self.assertEqual(container["EFFIGY_PROFILE_S3_PUBLIC_URL"], "https://s3.acme.test")
 

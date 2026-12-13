@@ -215,16 +215,24 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   consumer's committed `config/effigy.toml`, so a linked worktree (whose
   container DNS is scoped to its own base domain) starts the API instead
   of failing DNS on the declared `postgres.<host>` URL. Browser-facing
-  origins are unchanged. Known limit: the container S3 public URL stays
-  the declared gateway name, so in a linked worktree browser-facing
-  presigned and public object URLs keep using `s3.<host>` instead of the
-  scoped name. That is the apps' previous container-mode fallback, so it
-  is no regression; it waits on effigy#1340 making
-  `effigy container hosts --json` resolvable inside the guest, after
-  which the guest wrapper can take the effective origin from that
-  supported command. A consumer session override that replaces the
-  API/jobs panes with its own tasks does not pass through these guest
-  tasks, so it supplies its own service env on those tasks instead.
+  origins are unchanged. The container S3 public URL is the checkout's
+  effective origin: `guest-oxide.sh` reads it from the guest's
+  `effigy container hosts --json` (effigy#1340), so a linked worktree's
+  presigned and public object URLs use the scoped name. An Effigy without
+  that command keeps the declared name and logs a warning. A consumer
+  session override that replaces the API/jobs panes with its own tasks does
+  not pass through these guest tasks, so it supplies its own service env on
+  those tasks instead.
+- The whole-stack container sessions' front and admin dev panes run the
+  consumer's dev task through `scripts/dev/guest-ui-dev.sh`. A consumer's
+  Vite config lists its declared hosts in `server.allowedHosts`, so a linked
+  worktree's scoped names got a 403 from the dev server. The wrapper adds
+  this checkout's effective app hostnames through Vite's
+  `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` (comma-separated, appended to that
+  list), read from the guest host map. The pane now resolves its consumer
+  selector at run time, as the Rust panes already do; its setup slot is
+  unchanged. Without the host map the pane starts as before and logs a
+  warning. Hybrid's managed Vite listener already does the equivalent.
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.
