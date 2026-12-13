@@ -270,8 +270,15 @@ class BootstrapSourcesTest(unittest.TestCase):
     # `health_wait = false`, and the admin pane setup references the
     # consumer's host-only `workspace:js:prepare`. Bundle task fields merge
     # key by key into the override, so the bundle must not contribute a
-    # dangling `health_wait_timeout_secs`; and the bundle's own setup slots
-    # must reference guest-safe internal tasks, never the host preparation.
+    # dangling `health_wait_timeout_secs`. The guest-slot half is a documented
+    # constraint, not a bundle fix: pane setups execute inside the container
+    # (the runner routes the rendered setup through `container shell`), and a
+    # sequence-run host-only task resolves to a nested `effigy` invocation
+    # that the guest refuses live with ``runs on the host
+    # (`run_in = "host"`)`` followed by ``admin` setup exited 1``.
+    # Plan-time resolution passes, so the fixture pins the exact composition
+    # and the plan result; the runtime routing proof is the live run. Host
+    # preparation belongs in bootstrap setup and host tasks.
     ACOWTANCY_INPUTS = {
         "sources.siblings": False,
         "profiles.enabled": True, "profiles.dev": "hybrid",
@@ -328,14 +335,17 @@ run = "cd {repo} && bun install --frozen-lockfile"
         self.assertNotIn("health_wait_timeout_secs", task)
         self.plan_session(fx)
 
-    def test_acowtancy_shaped_override_keeps_its_host_preparation_out_of_bundle_setups(self) -> None:
+    def test_acowtancy_shaped_override_host_task_in_guest_slot_plans_but_needs_host_phase(self) -> None:
         fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
         self.stub_session_tasks(fx)
-        task = fx.effective()["tasks"]["dev:container"]
-        admin = next(entry for entry in task["concurrent"] if entry.get("name") == "admin")
+        tasks = fx.effective()["tasks"]
+        admin = next(entry for entry in tasks["dev:container"]["concurrent"] if entry.get("name") == "admin")
+        # The consumer-owned slot is preserved verbatim: the bundle cannot
+        # rewrite a wholesale-replaced entry. The reference resolves at plan
+        # time, so the plan below stays green; live, the runner executes this
+        # step inside the container and the nested invocation is refused.
         self.assertEqual(admin["setup"], [{"task": "workspace:js:prepare"}])
-        prepare = fx.effective()["tasks"]["workspace:js:prepare"]
-        self.assertEqual(prepare["run_in"], "host")
+        self.assertEqual(tasks["workspace:js:prepare"]["run_in"], "host")
         self.plan_session(fx)
 
     def test_bundle_default_session_setups_stay_in_the_guest(self) -> None:
@@ -346,6 +356,12 @@ run = "cd {repo} && bun install --frozen-lockfile"
             for pane in ("front", "admin"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry.get("name") == pane)
                 self.assertEqual(entry["setup"], [{"task": f"workspace:{pane}:prepare"}])
+                # The guest step must not shell out to `effigy`: the slot
+                # executes inside the container, where a re-resolving selector
+                # could divert to a host-only consumer override. Task refs
+                # resolve once at plan time into the guest-safe command.
+                self.assertNotIn("effigy", json.dumps(entry["setup"]))
+                self.assertEqual(tasks[f"workspace:{pane}:prepare"]["run_in"], "either")
         self.plan_session(fx)
 
     # 3c. All three host profiles run the API as the unchanged nested selector.

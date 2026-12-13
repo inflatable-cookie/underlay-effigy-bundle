@@ -200,8 +200,11 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   so a consumer override of `health_wait = false` composes instead of being
   refused; the readiness wait uses Effigy's default timeout. A consumer that
   needs a longer window sets both fields explicitly. Their UI setup steps
-  reference the internal guest preparation tasks directly, so a consumer
-  host-only preparation task is never called from the guest.
+  reference the internal guest preparation tasks directly instead of shelling
+  out through re-resolvable selectors. Pane setup steps execute inside the
+  container, so a consumer session override must keep host-only preparation
+  out of those slots (a host-only task there fails the session start); host
+  preparation belongs in bootstrap setup and host tasks.
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.

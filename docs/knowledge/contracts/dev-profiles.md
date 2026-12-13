@@ -312,10 +312,15 @@ Second, pane setup steps run in the guest, so they reference only the
 bundle-internal guest tasks (`workspace:front:prepare`,
 `workspace:admin:prepare`, `workspace:rust:api`, `workspace:rust:jobs`) by
 direct task reference, never through a re-resolvable selector and never a
-consumer-overridable preparation task. A consumer preparation that must run on
-the host (for example a host-only `workspace:js:prepare` that installs into
-the checkout) cannot run in those slots; host preparation belongs in bootstrap
-setup and host tasks, before the session enters the guest.
+consumer-overridable preparation task. The runner routes the rendered setup
+through `container shell`, so a setup step that resolves to a nested `effigy`
+invocation executes it in the guest: a sequence-run task reference becomes
+exactly such an invocation. A consumer preparation that must run on the host
+(for example a host-only `workspace:js:prepare` that installs into the
+checkout) cannot run in those slots; the guest refuses it live (``runs on
+the host (`run_in = "host"`)`` then ``setup exited 1``) and the session
+fails to start. Host preparation belongs in bootstrap setup and host tasks,
+before the session enters the guest.
 
 ### Release modes
 
