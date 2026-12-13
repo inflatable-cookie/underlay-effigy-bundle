@@ -734,6 +734,7 @@ def read_teardown_owner(repo: Path, container: str) -> dict | None:
         "down_started": value.get("down_started") is True,
         "publish_failed": value.get("publish_failed") is True,
         "headless": value.get("headless") is True,
+        "failed_code": value.get("failed_code") if isinstance(value.get("failed_code"), int) and not isinstance(value.get("failed_code"), bool) else 0,
     }
 
 
@@ -748,13 +749,14 @@ def write_teardown_owner(repo: Path, container: str, pid: int, token: str,
                          down_pid: int | None = None,
                          down_pid_start: str | None = None,
                          down_started: bool = False,
-                         publish_failed: bool = False, headless: bool = False) -> bool:
+                         publish_failed: bool = False, headless: bool = False,
+                         failed_code: int = 0) -> bool:
     return _write_json_atomic(
         teardown_owner_path(repo, container),
         {"pid": pid, "token": token, "pid_start": pid_start, "state": state,
          "down_pid": down_pid, "down_pid_start": down_pid_start,
          "down_started": down_started, "publish_failed": publish_failed,
-         "headless": headless},
+         "headless": headless, "failed_code": failed_code},
     )
 
 
@@ -860,13 +862,12 @@ def _claim_record(repo: Path, container: str, pid: int, pid_start: str | None,
             inflight = _inflight_teardown(repo, container)
             if inflight is not None:
                 itoken, ipid, istart, _istarted, record_pid, record_pid_start = inflight
-                final_available = (
-                    read_teardown_result(repo, container, itoken) is not None
-                    or not _pid_matches(record_pid, record_pid_start)
-                )
                 complete = (
                     itoken in settled
-                    and final_available
+                    and (
+                        read_teardown_result(repo, container, itoken) is not None
+                        or not _pid_matches(record_pid, record_pid_start)
+                    )
                     and not _process_present(ipid, istart)
                     and not _down_processes_present(repo, container, itoken)
                 )
@@ -877,6 +878,11 @@ def _claim_record(repo: Path, container: str, pid: int, pid_start: str | None,
                 if held is not None and (held["publish_failed"] or not _pid_matches(held["pid"], held["pid_start"])):
                     _clear_takeover_claim_if_token(repo, container, held["token"])
                 _sweep_old_results(repo, container)
+                # The shared startup-failure marker is cleared only now, as
+                # the claim lands — never while an old run's teardown is
+                # settling, when a joiner may still need its code. (The
+                # wrapper also snapshots the code into its own record.)
+                clear_startup_failure(repo, container)
                 if not write_teardown_owner(repo, container, pid, token, pid_start, state, headless=headless):
                     raise ProfileError(
                         f"could not record the run for `{container}`; "
@@ -958,8 +964,24 @@ def _preserved_outcome(repo: Path, container: str, owner: dict) -> int | None:
         return final
     shim = read_teardown_result(repo, container, f"{owner['token']}#down")
     if shim is not None:
-        return (startup_failure(repo, container) if owner.get("headless") else 0) or shim
+        # The failed-start code snapshotted into this run's own record at
+        # its teardown transition; the shared marker is only a fallback
+        # for records written before the snapshot existed.
+        failed = owner.get("failed_code") or (startup_failure(repo, container) if owner.get("headless") else 0)
+        return failed or shim
     return None
+
+
+def _failed_code_snapshot(repo: Path, container: str, before: dict | None) -> int:
+    """The failed-start code belonging to the run `before` describes."""
+    if not before or not before.get("headless"):
+        return 0
+    if before.get("failed_code"):
+        return before["failed_code"]
+    current = read_teardown_owner(repo, container)
+    if current is not None and current["token"] == before["token"] and current.get("failed_code"):
+        return current["failed_code"]
+    return 0
 
 
 def join_teardown_owner(repo: Path, container: str, owner: dict) -> int | None:
@@ -973,14 +995,17 @@ def join_teardown_owner(repo: Path, container: str, owner: dict) -> int | None:
     OWNER_JOIN_TIMEOUT_SECS.
     """
     token, pid, pid_start = owner["token"], owner["pid"], owner["pid_start"]
+    last_seen = owner
     deadline = time.monotonic() + OWNER_JOIN_TIMEOUT_SECS
     while True:
         result = read_teardown_result(repo, container, token)
         if result is not None:
             return result
         current = read_teardown_owner(repo, container)
+        if current is not None and current["token"] == token:
+            last_seen = current
         if current is not None and current["token"] != token:
-            return _preserved_outcome(repo, container, owner)
+            return _preserved_outcome(repo, container, last_seen)
         if current is not None and current["token"] == token and current["publish_failed"]:
             return 1
         if not _pid_matches(pid, pid_start):
@@ -992,9 +1017,11 @@ def join_teardown_owner(repo: Path, container: str, owner: dict) -> int | None:
                 settled = read_teardown_owner(repo, container)
                 if settled is not None and settled["token"] == token and settled["publish_failed"]:
                     return 1
+                if settled is not None and settled["token"] == token:
+                    last_seen = settled
                 if settled is not None and settled["token"] != token:
-                    return _preserved_outcome(repo, container, owner)
-            return _preserved_outcome(repo, container, owner)
+                    return _preserved_outcome(repo, container, last_seen)
+            return _preserved_outcome(repo, container, last_seen)
         if time.monotonic() >= deadline:
             raise ProfileError(
                 f"timed out after {OWNER_JOIN_TIMEOUT_SECS:.0f}s waiting for pid {pid} "
@@ -1025,6 +1052,7 @@ def read_takeover_claim(repo: Path, container: str) -> dict | None:
         "down_started": value.get("down_started") is True,
         "publish_failed": value.get("publish_failed") is True,
         "include_failure": value.get("include_failure") is True,
+        "failed_code": value.get("failed_code") if isinstance(value.get("failed_code"), int) and not isinstance(value.get("failed_code"), bool) else 0,
     }
 
 
@@ -1042,7 +1070,7 @@ def _clear_takeover_claim_if_token(repo: Path, container: str, token: str) -> No
 
 
 def elect_takeover(repo: Path, container: str, run_token: str | None,
-                   include_failure: bool = False) -> dict | None:
+                   include_failure: bool = False, failed_code: int = 0) -> dict | None:
     """Atomically claim the takeover for this run, or None if already held.
 
     The claim file is created with O_EXCL, so exactly one concurrent stop
@@ -1065,6 +1093,7 @@ def elect_takeover(repo: Path, container: str, run_token: str | None,
         "down_pid_start": None,
         "down_started": False,
         "include_failure": include_failure,
+        "failed_code": failed_code,
     }
     path = takeover_claim_path(repo, container)
     try:
@@ -1118,7 +1147,7 @@ def join_takeover_claim(repo: Path, container: str, claim: dict) -> int | None:
                 if token:
                     shim = read_teardown_result(repo, container, f"{token}#down")
                     if shim is not None:
-                        return (startup_failure(repo, container) or shim) if current_claim.get("include_failure") else shim
+                        return (current_claim.get("failed_code") or (startup_failure(repo, container) if current_claim.get("include_failure") else 0) or shim)
             return None
         if current["token"] != current_claim["token"]:
             current_claim = current
@@ -1138,7 +1167,7 @@ def join_takeover_claim(repo: Path, container: str, claim: dict) -> int | None:
             # re-electing and running a second `down` behind it.
             shim = read_teardown_result(repo, container, f"{current['token']}#down")
             if shim is not None:
-                return (startup_failure(repo, container) or shim) if current.get("include_failure") else shim
+                return (current.get("failed_code") or (startup_failure(repo, container) if current.get("include_failure") else 0) or shim)
             return None
         if time.monotonic() >= deadline:
             raise ProfileError(
@@ -1186,7 +1215,7 @@ def _mark_publish_failed(repo: Path, container: str, token: str) -> None:
                     repo, container, owner["pid"], token, owner["pid_start"], owner["state"],
                     down_pid=owner["down_pid"], down_pid_start=owner["down_pid_start"],
                     down_started=owner["down_started"], publish_failed=True,
-                    headless=owner["headless"],
+                    headless=owner["headless"], failed_code=owner["failed_code"],
                 )
                 return
     claim = read_takeover_claim(repo, container)
@@ -1271,7 +1300,6 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
     hung_up = []
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, lambda *_: hung_up.append(True))
-    clear_startup_failure(repo, container)
     owner_token, owner_pid_start = claim_teardown_ownership(repo, container, headless=headless)
     child_env = nested_environment()
     if headless:
@@ -1303,7 +1331,7 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
             print(f"[dev] stopping `{container}`...", flush=True)
         if not write_teardown_owner(
             repo, container, os.getpid(), owner_token, owner_pid_start, "teardown",
-            down_started=True, headless=headless,
+            down_started=True, headless=headless, failed_code=failed,
         ):
             raise ProfileError(
                 f"could not record the teardown of `{container}`; refusing an uncoordinated `down`"
@@ -1318,13 +1346,13 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
         # publishes its own outcome, and settle-by-scan can find it.
         write_teardown_owner(
             repo, container, os.getpid(), owner_token, owner_pid_start, "teardown",
-            down_pid=down_child.pid, down_pid_start=None, down_started=True, headless=headless,
+            down_pid=down_child.pid, down_pid_start=None, down_started=True, headless=headless, failed_code=failed,
         )
         shim_start = process_start_token(down_child.pid) if isinstance(down_child.pid, int) else None
         if shim_start is not None:
             write_teardown_owner(
                 repo, container, os.getpid(), owner_token, owner_pid_start, "teardown",
-                down_pid=down_child.pid, down_pid_start=shim_start, down_started=True, headless=headless,
+                down_pid=down_child.pid, down_pid_start=shim_start, down_started=True, headless=headless, failed_code=failed,
             )
     down_code = wait_down_child(down_child)
     result = failed or code or down_code
@@ -1347,7 +1375,7 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
                 write_teardown_owner(
                     repo, container, os.getpid(), owner_token, owner_pid_start, "teardown",
                     down_pid=current["down_pid"], down_pid_start=current["down_pid_start"],
-                    down_started=True, publish_failed=True, headless=headless,
+                    down_started=True, publish_failed=True, headless=headless, failed_code=failed,
                 )
     if replaced:
         return result
@@ -1367,7 +1395,6 @@ def run_detached(repo: Path, container: str, tui: str, extra: tuple[str, ...]) -
     run records only its run token, never a live owner: an explicit stop
     owns its cleanup under that token.
     """
-    clear_startup_failure(repo, container)
     record_detached_run(repo, container)
     child_env = {**nested_environment(), SESSION_HEADLESS_ENV: "1"}
     started = subprocess.run(
@@ -1389,7 +1416,7 @@ def run_control(repo: Path, container: str, tui: str, control: str, extra: tuple
 
 
 def _take_over_teardown(repo: Path, container: str, token: str | None,
-                        include_failure: bool = False) -> int:
+                        include_failure: bool = False, failed_code: int = 0) -> int:
     """Run the profile teardown as the elected owner because no live wrapper can.
 
     Election is atomic (an O_EXCL claim file): exactly one concurrent stop
@@ -1402,7 +1429,7 @@ def _take_over_teardown(repo: Path, container: str, token: str | None,
     deadline = time.monotonic() + OWNER_JOIN_TIMEOUT_SECS
     while True:
         try:
-            claim = elect_takeover(repo, container, token, include_failure=include_failure)
+            claim = elect_takeover(repo, container, token, include_failure=include_failure, failed_code=failed_code)
         except ProfileError as error:
             print(f"[dev] {error}", file=sys.stderr, flush=True)
             return 1
@@ -1464,7 +1491,7 @@ def _take_over_teardown(repo: Path, container: str, token: str | None,
                     else:
                         shim_result = read_teardown_result(repo, container, f"{token}#down")
                         if shim_result is not None:
-                            early_code = (startup_failure(repo, container) or shim_result) if include_failure else shim_result
+                            early_code = failed_code or (startup_failure(repo, container) if include_failure else 0) or shim_result
                         elif current_owner is not None and current_owner["token"] == token and current_owner["publish_failed"]:
                             early_code = 1
                 if early_code is None:
@@ -1497,7 +1524,7 @@ def _take_over_teardown(repo: Path, container: str, token: str | None,
         down_code = wait_down_child(down_child)
         code = down_code
         if include_failure:
-            code = startup_failure(repo, container) or code
+            code = failed_code or startup_failure(repo, container) or code
         published = True
         if token and token != claim["token"]:
             published = publish_teardown_result(repo, container, token, code)
@@ -1571,12 +1598,19 @@ def stop_stack(repo: Path, container: str, tui: str) -> int:
             recorded = read_teardown_result(repo, container, token)
             if recorded is not None:
                 return recorded
-        return _take_over_teardown(repo, container, token, include_failure=True)
+        return _take_over_teardown(
+            repo, container, token, include_failure=True,
+            failed_code=_failed_code_snapshot(repo, container, before),
+        )
     if before is not None and token:
-        recorded = read_teardown_result(repo, container, token)
+        recorded = _preserved_outcome(repo, container, before)
         if recorded is not None:
             return recorded
-    return _take_over_teardown(repo, container, token)
+    return _take_over_teardown(
+        repo, container, token,
+        include_failure=bool(before and before.get("headless")),
+        failed_code=_failed_code_snapshot(repo, container, before),
+    )
 
 
 def vault_status(repo: Path) -> str | None:

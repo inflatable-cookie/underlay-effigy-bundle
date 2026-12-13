@@ -257,7 +257,11 @@ still acting on the same environment. Results are kept per run token and
 never deleted by a claim (only week-old files are swept), and a claim
 waits for a live old owner's final result before replacing its record,
 so a stop joining the old run still propagates its outcome — a failed
-teardown included — after the replacement has landed.
+teardown included — after the replacement has landed. The headless
+failed-start code is likewise snapshotted into the run's own owner record
+at its teardown transition, and the shared startup-failure marker is
+cleared only when a new claim lands, so owner loss and replacement cannot
+erase a failed start before its joiners read it.
 `down` itself runs in a short-lived child shim (`_down_child`) that
 publishes the `down` exit code under the run token: a wrapper or takeover
 winner killed mid-teardown still leaves its outcome recorded, and a

@@ -1101,7 +1101,7 @@ class TeardownOwnerRecordTest(unittest.TestCase):
                 profile_env.read_teardown_owner(root, "hybrid"),
                 {"pid": 4242, "token": "tok-a", "pid_start": "start-a", "state": "running",
                  "down_pid": None, "down_pid_start": None, "down_started": False, "publish_failed": False,
-                 "headless": False},
+                 "headless": False, "failed_code": 0},
             )
             self.assertIsNone(profile_env.read_teardown_result(root, "hybrid", "tok-a"))
             self.assertTrue(profile_env.write_teardown_result(root, "hybrid", "tok-a", 5))
@@ -1796,6 +1796,40 @@ sys.exit(MODE.get("tui_exit", 0))
         self.assertEqual(self.down_count(), 2)
         calls = self.calls()
         self.assertLess(calls.index("down-end"), len(calls) - 1 - calls[::-1].index("container hybrid down"))
+
+    def test_owner_loss_during_successful_down_keeps_the_failed_start_code(self) -> None:
+        self.set_mode(fail_start=True, fail_code=3, down_barrier=True)
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: self.down_count() >= 1, wrapper)
+        wrapper.kill()
+        wrapper.wait(timeout=10)
+        stopper = self.start_dev("stop", name="stopper")
+        time.sleep(0.5)
+        self.assertIsNone(stopper.poll())
+        self.assertEqual(self.down_count(), 1)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(stopper), 3)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_replacement_wait_preserves_the_failed_start_for_the_joiner(self) -> None:
+        self.set_mode(fail_start=True, fail_code=3, down_barrier=True)
+        first = self.start_dev("--headless", name="wrapper1")
+        self.wait_for(lambda: self.down_count() >= 1, first)
+        stopper = self.start_dev("stop", name="stopper")
+        self.wait_for(lambda: (self.control / "stop-requested").exists(), stopper)
+        replacement = self.start_dev("--headless", name="wrapper2")
+        time.sleep(0.5)
+        self.assertIsNone(stopper.poll())
+        self.assertIsNone(replacement.poll())
+        self.assertEqual(
+            profile_env.startup_failure(self.repo, "hybrid"), 3,
+            "a waiting replacement must not erase the old run's failed-start marker",
+        )
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(first), 3)
+        self.assertEqual(self.wait_exit(stopper), 3)
+        self.assertEqual(self.wait_exit(replacement), 3)
+        self.assertEqual(self.down_count(), 2)
 
 
 if __name__ == "__main__":
