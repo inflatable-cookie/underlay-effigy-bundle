@@ -353,6 +353,18 @@ the session), which is why the env sits on the guest tasks. A consumer
 session override that replaces the API/jobs panes with its own tasks
 bypasses these guest tasks and supplies its own service env there.
 
+The Rust panes take Oxide from the bundle's pin, not from the image or the
+host: `scripts/dev/guest-oxide.sh` verifies the release archive against its
+published SHA-256 sums and provisions
+`${XDG_CACHE_HOME:-$HOME/.cache}/underlay/oxide/<version>/<target>` in the
+guest. The pin is v0.9.7. Oxide creates its default build pool on the first
+leased command at `$XDG_CACHE_HOME/oxide/build-pool` (or
+`~/.cache/oxide/build-pool`); the bundle leaves `OXIDE_POOL` unset, so that
+path must be writable and on a filesystem with at least 20 GiB free. A cold
+workspace's first API build outlasts the session's default 60s health window
+(409s on the 2026-12-13 proof), so the session's default readiness wait is
+short for a fresh guest.
+
 ### Release modes
 
 Operator ruling (2026-10-19): two release twins test the Svelte front and
