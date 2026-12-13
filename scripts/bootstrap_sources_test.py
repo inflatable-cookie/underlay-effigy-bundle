@@ -4,7 +4,8 @@
 Each scenario writes a nonsecret consumer fixture into a fresh mktemp root,
 points `[bundle].base` at this checkout, and reads Effigy's own surfaces:
 `config --inspect` (effective manifest) and `bootstrap --plan`. Nothing is
-fetched, acquired, installed or started. The one execution is `deps:prepare`
+fetched, acquired, installed or started. It needs Effigy 0.18.3 or later on
+PATH and fails with the bundle's version-floor refusal otherwise. The one execution is `deps:prepare`
 in a fixture with no package manifests: it proves the rhai helper compiles and
 dispatches, and it has nothing to install.
 """
@@ -515,7 +516,7 @@ class BootstrapSourcesTest(unittest.TestCase):
         self.assertIn("bootstrap-silo.rhai", json.dumps(eff["tasks"]["silo:reconcile"]))
         self.assertIn("ui-setup.sh", json.dumps(eff["tasks"]["deps:prepare"]))
 
-    # 8. An explicit bundle source reports the required version on v0.16.0 and v0.18.1.
+    # 8. An explicit bundle source reports the required version on v0.16.0 (the only legacy binary exercised here).
     def test_version_floor_is_declared_and_v016_refuses(self) -> None:
         export = (BUNDLE / "export.toml").read_text(encoding="utf-8")
         self.assertIn('minimum_effigy_version = "0.18.3"', export)

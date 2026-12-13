@@ -155,9 +155,9 @@ Rust API and jobs are unchanged, and the data is shared with the dev modes.
 
 Profiles run on the installed Effigy, built from `main` with
 `effigy bootstrap:local`; restart a running shared gateway after installing.
-They need the declared 0.15 candidate floor for native `HOST`/`PORT` managed
-listeners (older Effigy refuses the bundle); the 2026-10-15 qualification used
-`main` at `e91cd4c`. The app reads its public host,
+Native `HOST`/`PORT` managed listeners date from Effigy 0.15; the bundle itself
+now requires Effigy 0.18.3 (older Effigy refuses it or falls back to an older
+bundle tag); the 2026-10-15 qualification used `main` at `e91cd4c`. The app reads its public host,
 CORS origins, cookie domain, database and SMTP settings from the environment
 the bundle supplies; object-store settings still come from the app's own
 config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-in-profiles)
