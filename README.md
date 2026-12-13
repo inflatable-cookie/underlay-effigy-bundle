@@ -30,6 +30,9 @@ Key required inputs:
 - `databases` — Postgres databases to create
 
 Optional inputs:
+- `secrets.generate_extra` — empty by default. A consumer Rhai script that
+  adds its own local dev secrets after the bundle's; see
+  [Local dev secrets](#local-dev-secrets).
 - `browser_runtime` — Workspace image browser layer (`"none"` by default,
   `"chromium"` for the opt-in Chromium system libraries).
 - `sources.siblings` — `true` by default, preserving the sibling Underlay and
@@ -342,3 +345,24 @@ The bundle declares the shared Underlay runtime secret contract, including:
 - `auth_google_client_secret`
 
 App-specific secrets should stay in the consuming repo.
+
+### Local dev secrets
+
+`effigy secrets init` runs the bundle's `[secrets.vault].generate` hook, and so
+does a `secrets = "required"` task when the local vault is missing. The hook
+stores the bundle's generated keys that are not already set, then runs the
+`secrets:generate-extra` task. That task is a no-op unless a consumer names a
+script:
+
+```toml
+[bundle.secrets]
+generate_extra = "scripts/generate-app-secrets.rhai"
+```
+
+The script runs after the bundle keys are stored. It adds its own keys with
+`secrets::set_many` and declares them under `[secrets.keys]` with the `rhai`
+target. Replacing `[secrets.vault].generate` with the consumer's own hook still
+works; it then skips the bundle generator and this input. The hook's ordering,
+failure recovery and the open container-target limit are in
+[dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check the hook
+with `effigy proof:secrets-generate`.

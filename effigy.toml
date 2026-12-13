@@ -26,3 +26,11 @@ group = "Validation"
 description = "Verify checkout and profile DNS base-domain resolution"
 run = "python3.11 -B scripts/dns_base_domain_test.py"
 run_in = "host"
+
+# Local dev secret generation: the generate hook, its extra generator and the
+# required-task startup path. Fixture-only, throwaway passphrase, no containers.
+[tasks."proof:secrets-generate"]
+group = "Validation"
+description = "Verify the dev secret generate hook and its extra generator (fixture-only; needs Effigy 0.18.3 or later on PATH)"
+run = "python3.11 -B scripts/secrets_generate_test.py"
+run_in = "host"
