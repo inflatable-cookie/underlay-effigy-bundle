@@ -538,13 +538,13 @@ env = { {{ hybrid_env }} }
 
 # Effigy owns the environment and its host process tabs. The host
 # workload bootstraps the object store after the listeners are ready.
-[tasks."profile:session"]
+{% for name, profile, workspace, description in [(hybrid_session, "hybrid", hybrid_workspace, "Start the hybrid development session"), ("dev:hybrid:release", "hybrid-release", release_workspace, "Start the hybrid development session with production UI builds")] %}
+[tasks."profile:session:{{ profile }}"]
 visibility = "internal"
 run_in = "host"
-run = 'exec python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session {args}'
+run = 'exec python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session {{ profile }}'
 env = { {{ hybrid_env }} }
 
-{% for name, profile, workspace, description in [(hybrid_session, "hybrid", hybrid_workspace, "Start the hybrid development session"), ("dev:hybrid:release", "hybrid-release", release_workspace, "Start the hybrid development session with production UI builds")] %}
 [tasks."{{ name }}"]
 group = "Development"
 description = "{{ description }}"
@@ -553,7 +553,7 @@ workspace = "{{ workspace }}"
 container_lifecycle = true
 secrets = "required"
 concurrent = [
-  { name = "services", task = "profile:session {{ profile }}", run_in = "host", after = ["environment"], shutdown_on_exit = true },
+  { name = "services", task = "profile:session:{{ profile }}", run_in = "host", after = ["environment"], shutdown_on_exit = true },
 ]
 
 {% endfor %}

@@ -346,7 +346,6 @@ class BootstrapSourcesTest(unittest.TestCase):
                 self.assertNotIn("home", system)
                 workspaces = system["workspaces"]
                 self.assertEqual(workspaces[system["default_workspace"]], {"user": "dev", "home": "/home/dev"})
-                self.assertEqual(tasks["profile:session"]["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
                 for name, container in ((selector, "hybrid"), ("dev:hybrid:release", "hybrid-release")):
                     task = tasks[name]
                     self.assertEqual(task["mode"], "tui")
@@ -357,10 +356,12 @@ class BootstrapSourcesTest(unittest.TestCase):
                     self.assertEqual(bootstrap["run_in"], "host")
                     self.assertEqual(bootstrap["after"], ["environment"])
                     self.assertTrue(bootstrap["shutdown_on_exit"])
-                    self.assertEqual(bootstrap["task"], f"profile:session {container}")
+                    self.assertEqual(bootstrap["task"], f"profile:session:{container}")
+                    self.assertEqual(tasks[bootstrap["task"]]["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
                     plan = envelope(["--plan", name], fixture.consumer)
                     self.assertTrue(plan.get("ok"), plan.get("error"))
                     self.assertIn("EFFIGY_PROFILE_BUCKET=", plan["result"]["command"])
+                    self.assertIn(f'profile_env.py" session {container}', plan["result"]["command"])
                 self.assertTrue(tasks["dev:hybrid:down"]["run"].endswith(f"down hybrid --session {selector}"))
                 self.assertTrue(tasks["dev:hybrid:release:down"]["run"].endswith(
                     "down hybrid-release --session dev:hybrid:release"
