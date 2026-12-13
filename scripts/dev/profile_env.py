@@ -413,6 +413,56 @@ FRONT_ENDS = ("--headless", "--detach")
 RUN_CONTROLS = ("status", "logs", "stop")
 DOWN_ATTEMPTS = 3
 DOWN_RETRY_SECS = 5.0
+# Set for the managed run's panes when this wrapper follows it as text, so
+# the services tab can tell a headless caller from the interactive TUI: only
+# the former exits promptly on a failed start.
+SESSION_HEADLESS_ENV = "EFFIGY_PROFILE_HEADLESS"
+
+
+def session_marker(repo: Path, container: str) -> Path:
+    return repo / ".effigy" / "runtime" / "profile-session" / f"{container}.json"
+
+
+def record_startup_failure(repo: Path, container: str, code: int) -> None:
+    """Remember a failed start so the wrapper can report it after any stop.
+
+    Best effort: a repo that cannot hold the marker still gets the session,
+    and the wrapper then falls back to the run's own exit code.
+    """
+    marker = session_marker(repo, container)
+    tmp = marker.with_name(f"{marker.name}.{os.getpid()}.tmp")
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"code": code}))
+        os.replace(tmp, marker)
+    except OSError:
+        pass
+
+
+def startup_failure(repo: Path, container: str) -> int:
+    """The recorded failed-start code, or 0 when the start did not fail."""
+    try:
+        code = int(json.loads(session_marker(repo, container).read_text())["code"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    if code == 0:
+        return 0
+    return code if 1 <= code <= 255 else 1
+
+
+def clear_startup_failure(repo: Path, container: str) -> None:
+    try:
+        session_marker(repo, container).unlink()
+    except OSError:
+        pass
+
+
+def session_headless(env: dict, headless: bool | None = None) -> bool:
+    if headless is not None:
+        return headless
+    return env.get(SESSION_HEADLESS_ENV, "").lower() in ("1", "true") or env.get(
+        "EFFIGY_MANAGED_HEADLESS", ""
+    ).lower() in ("1", "true")
 
 
 def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -> int:
@@ -458,7 +508,11 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
     hung_up = []
     for number in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(number, lambda *_: hung_up.append(True))
-    child = subprocess.Popen(["effigy", "--repo", str(repo), tui, *extra], env=nested_environment())
+    clear_startup_failure(repo, container)
+    child_env = nested_environment()
+    if headless:
+        child_env[SESSION_HEADLESS_ENV] = "1"
+    child = subprocess.Popen(["effigy", "--repo", str(repo), tui, *extra], env=child_env)
     while True:
         try:
             code = child.wait()
@@ -473,7 +527,10 @@ def run_dev(repo: Path, container: str, tui: str, extra: tuple[str, ...] = ()) -
         ["effigy", "--repo", str(repo), "container", container, "down"],
         env=nested_environment(), check=False, **quiet,
     )
-    return code or down.returncode
+    # An explicit stop settles a managed run cleanly even when its start
+    # failed, so the recorded failure decides a headless caller's exit.
+    failed = startup_failure(repo, container) if headless else 0
+    return failed or code or down.returncode
 
 
 def run_detached(repo: Path, container: str, tui: str, extra: tuple[str, ...]) -> int:
@@ -482,8 +539,10 @@ def run_detached(repo: Path, container: str, tui: str, extra: tuple[str, ...]) -
     A start that fails stops what it started, so a failed `--detach` never
     leaves a half-started stack behind.
     """
+    clear_startup_failure(repo, container)
+    child_env = {**nested_environment(), SESSION_HEADLESS_ENV: "1"}
     started = subprocess.run(
-        ["effigy", "--repo", str(repo), tui, *extra], env=nested_environment(), check=False
+        ["effigy", "--repo", str(repo), tui, *extra], env=child_env, check=False
     )
     if started.returncode != 0:
         print(f"[dev] `{tui}` did not start (exit {started.returncode}); stopping `{container}`", file=sys.stderr, flush=True)
@@ -567,22 +626,39 @@ def ensure_vault_unlocked(repo: Path) -> int:
     ).returncode
 
 
-def run_session(repo: Path, container: str, start: str, idle=signal.pause) -> int:
+def run_session(
+    repo: Path, container: str, start: str, idle=signal.pause, headless: bool | None = None
+) -> int:
     """The TUI's services tab: start the profile, show its hosts, then idle.
 
     It never stops the stack; `run_dev` does that after the TUI exits, and
-    `stop_stack` does it for a detached run. A failed start stays on screen
-    until the operator quits. Under `--headless` the same lines are the
-    run's ready signal: the `[dev] ready` line means every listener answered.
+    `stop_stack` does it for a detached run. Under `--headless` the same
+    lines are the run's ready signal: the `[dev] ready` line means every
+    listener answered.
+
+    A failed start is recorded for `run_dev` either way. Headless, this tab
+    then exits promptly with the failure (its `shutdown_on_exit` ends the
+    run) instead of idling: nobody is watching a terminal to quit. In the
+    interactive TUI it stays on screen until the operator quits.
     """
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    failure: list[int] = []
+
+    def on_term(*_args) -> None:
+        sys.exit(failure[0] if failure else 0)
+
+    signal.signal(signal.SIGTERM, on_term)
     result = subprocess.run(["effigy", "--repo", str(repo), start], env=nested_environment(), check=False)
     if result.returncode == 0:
         hosts = effigy(repo, "container", container, "hosts")
         print(hosts.stdout.rstrip(), flush=True)
         print("\n[dev] ready; quit the TUI, or stop the run, to stop the stack", flush=True)
     else:
+        code = result.returncode if 1 <= result.returncode <= 255 else 1
+        failure.append(code)
+        record_startup_failure(repo, container, code)
         print(f"\n[dev] `{start}` failed (exit {result.returncode}); quit to stop what started", flush=True)
+        if session_headless(os.environ, headless):
+            return code
     while True:
         idle()
 

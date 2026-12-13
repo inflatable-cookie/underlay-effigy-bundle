@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -425,6 +426,77 @@ class DevSessionTest(unittest.TestCase):
                 profile_env.run_session(Path("/repo"), "hybrid", "dev:hybrid", idle=idle)
             effigy.assert_not_called()
 
+    def test_failed_start_records_the_failure_for_the_wrapper(self) -> None:
+        class Quit(Exception):
+            pass
+
+        def idle():
+            raise Quit
+
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=2)):
+            with self.assertRaises(Quit):
+                profile_env.run_session(Path(repo), "hybrid", "dev:hybrid", idle=idle, headless=False)
+            self.assertEqual(profile_env.startup_failure(Path(repo), "hybrid"), 2)
+
+    def test_headless_failed_start_exits_promptly_with_its_code(self) -> None:
+        def idle():
+            self.fail("headless session idled on a failed start")
+
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=2)):
+            code = profile_env.run_session(Path(repo), "hybrid", "dev:hybrid", idle=idle, headless=True)
+            recorded = profile_env.startup_failure(Path(repo), "hybrid")
+        self.assertEqual(code, 2)
+        self.assertEqual(recorded, 2)
+
+    def test_sigterm_after_a_failed_start_exits_with_the_failure(self) -> None:
+        def idle():
+            handler = profile_env.signal.signal.call_args.args[1]
+            handler(profile_env.signal.SIGTERM, None)
+
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=4)):
+            with self.assertRaises(SystemExit) as caught:
+                profile_env.run_session(Path(repo), "hybrid", "dev:hybrid", idle=idle, headless=False)
+        self.assertEqual(caught.exception.code, 4)
+
+    def test_sigterm_after_a_successful_start_exits_zero(self) -> None:
+        def idle():
+            handler = profile_env.signal.signal.call_args.args[1]
+            handler(profile_env.signal.SIGTERM, None)
+
+        with tempfile.TemporaryDirectory() as repo, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+             mock.patch.object(profile_env, "effigy", return_value=mock.Mock(stdout="hosts\n")):
+            with self.assertRaises(SystemExit) as caught:
+                profile_env.run_session(Path(repo), "hybrid", "dev:hybrid", idle=idle, headless=True)
+            recorded = profile_env.startup_failure(Path(repo), "hybrid")
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(recorded, 0)
+
+    def test_session_headless_reads_the_wrapper_and_managed_flags(self) -> None:
+        self.assertTrue(profile_env.session_headless({profile_env.SESSION_HEADLESS_ENV: "1"}))
+        self.assertTrue(profile_env.session_headless({"EFFIGY_MANAGED_HEADLESS": "true"}))
+        self.assertFalse(profile_env.session_headless({}))
+        self.assertFalse(profile_env.session_headless({"EFFIGY_MANAGED_HEADLESS": ""}))
+        self.assertFalse(profile_env.session_headless({profile_env.SESSION_HEADLESS_ENV: "1"}, headless=False))
+        self.assertTrue(profile_env.session_headless({}, headless=True))
+
+    def test_startup_failure_marker_round_trip_and_refusals(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
+            profile_env.record_startup_failure(root, "hybrid", 3)
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 3)
+            profile_env.clear_startup_failure(root, "hybrid")
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
+            marker = profile_env.session_marker(root, "hybrid")
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            for body, expected in (('{"code": 0}', 0), ('{"code": 300}', 1), ("not json", 0), ("{}", 0)):
+                marker.write_text(body)
+                self.assertEqual(profile_env.startup_failure(root, "hybrid"), expected, body)
+
 
 class DevFlagsTest(unittest.TestCase):
     """`effigy dev --headless`, `--detach` and `stop` reach the managed run."""
@@ -458,6 +530,58 @@ class DevFlagsTest(unittest.TestCase):
             self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--headless",)), 5)
         unlock.assert_called_once()
         popen.assert_not_called()
+
+    def test_headless_run_reports_a_recorded_failure_after_a_clean_stop(self) -> None:
+        self.patch_terminal(False)
+        with tempfile.TemporaryDirectory() as repo:
+
+            class Tui:
+                def wait(self):
+                    profile_env.record_startup_failure(Path(repo), "hybrid", 3)
+                    return 0
+
+            with mock.patch.object(profile_env.subprocess, "Popen", return_value=Tui()) as popen, \
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+                code = profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui", ("--headless",))
+        self.assertEqual(code, 3)
+        self.assertEqual(popen.call_args.kwargs["env"][profile_env.SESSION_HEADLESS_ENV], "1")
+
+    def test_interactive_quit_keeps_the_runs_own_exit_code(self) -> None:
+        self.patch_terminal(True)
+        with tempfile.TemporaryDirectory() as repo:
+
+            class Tui:
+                def wait(self):
+                    profile_env.record_startup_failure(Path(repo), "hybrid", 3)
+                    return 0
+
+            with mock.patch.object(profile_env, "ensure_vault_unlocked", return_value=0), \
+                 mock.patch.object(profile_env.subprocess, "Popen", return_value=Tui()) as popen, \
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+                code = profile_env.run_dev(Path(repo), "hybrid", "dev:hybrid:tui")
+        self.assertEqual(code, 0)
+        self.assertNotIn(profile_env.SESSION_HEADLESS_ENV, popen.call_args.kwargs["env"])
+
+    def test_a_stale_failure_marker_does_not_fail_the_next_clean_run(self) -> None:
+        self.patch_terminal(False)
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.record_startup_failure(root, "hybrid", 3)
+            tui = mock.Mock(**{"wait.return_value": 0})
+            with mock.patch.object(profile_env.subprocess, "Popen", return_value=tui), \
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+                code = profile_env.run_dev(root, "hybrid", "dev:hybrid:tui", ("--headless",))
+            self.assertEqual(code, 0)
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
+
+    def test_detach_clears_a_stale_failure_marker(self) -> None:
+        self.patch_terminal(False)
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.record_startup_failure(root, "hybrid", 3)
+            with mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+                self.assertEqual(profile_env.run_dev(root, "hybrid", "dev:hybrid:tui", ("--detach",)), 0)
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
 
     def test_the_environment_flag_selects_headless_without_a_terminal(self) -> None:
         self.patch_terminal(False)

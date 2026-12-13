@@ -219,7 +219,11 @@ session refuses with exit 2 before starting or stopping anything, naming
 `--headless` and `--detach`; `EFFIGY_MANAGED_HEADLESS=1` selects headless
 as for any managed task. With no terminal the wrapper does not prompt for the
 vault: Effigy resolves it once before any front end, or refuses naming the
-fix. `dev:hybrid:release` takes the same arguments.
+fix. `dev:hybrid:release` takes the same arguments. When the start fails, a
+`--headless` caller exits promptly with the failure code (and keeps it when an
+explicit stop follows), a `--detach` run ends promptly instead of idling, and
+the interactive TUI keeps showing the failure until the operator quits; a
+successful start still exits 0 when stopped.
 
 `dev:hybrid:session` is the interactive form: a managed TUI with a
 `services` tab that runs `dev:hybrid` and shows the effective hosts, and one
