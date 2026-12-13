@@ -184,6 +184,17 @@ Consumers with `profiles.enabled = true` see these without setting any new input
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.
 
+On an existing checkout, refresh the locked bundle before you set or check a
+new input. Pulling the consumer repo does not move its locked bundle, and
+`stale: false` only means the declaration matches the lock. With Effigy 0.18.3
+or later, on the host:
+
+```sh
+effigy bundle sync
+effigy bundle inspect     # confirm 13859e4e or a descendant
+effigy dev:test --help
+```
+
 ### Test stack
 
 `dev:test` removes the `test` environment's persistent volumes before each run
