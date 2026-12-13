@@ -1100,7 +1100,8 @@ class TeardownOwnerRecordTest(unittest.TestCase):
             self.assertEqual(
                 profile_env.read_teardown_owner(root, "hybrid"),
                 {"pid": 4242, "token": "tok-a", "pid_start": "start-a", "state": "running",
-                 "down_pid": None, "down_pid_start": None, "down_started": False, "publish_failed": False},
+                 "down_pid": None, "down_pid_start": None, "down_started": False, "publish_failed": False,
+                 "headless": False},
             )
             self.assertIsNone(profile_env.read_teardown_result(root, "hybrid", "tok-a"))
             self.assertTrue(profile_env.write_teardown_result(root, "hybrid", "tok-a", 5))
@@ -1206,6 +1207,15 @@ class TeardownOwnerRecordTest(unittest.TestCase):
             owner = profile_env.read_teardown_owner(root, "hybrid")
             self.assertEqual(owner["state"], "detached")
             self.assertNotEqual(owner["token"], "tok-old")
+
+    def test_claim_preserves_the_previous_runs_results(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            self.assertTrue(profile_env.publish_teardown_result(root, "hybrid", "tok-old", 5))
+            self.assertTrue(profile_env.publish_teardown_result(root, "hybrid", "tok-old#down", 5))
+            profile_env.record_detached_run(root, "hybrid")
+            self.assertEqual(profile_env.read_teardown_result(root, "hybrid", "tok-old"), 5)
+            self.assertEqual(profile_env.read_teardown_result(root, "hybrid", "tok-old#down"), 5)
 
     def test_clear_ownership_forgets_owner_and_result(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
@@ -1390,7 +1400,8 @@ class TeardownStopOwnershipTest(unittest.TestCase):
                 profile_env.write_teardown_owner(root, "hybrid", 0, "tok-new-detached", None, "detached")
                 return completed()
 
-            with mock.patch.object(profile_env.subprocess, "run", side_effect=managed_stop) as run, \
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=managed_stop) as run, \
                  mock.patch.object(profile_env.subprocess, "Popen") as popen:
                 self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
             run.assert_called_once()
@@ -1759,6 +1770,32 @@ sys.exit(MODE.get("tui_exit", 0))
         (self.control / "release-down").write_text("1")
         self.assertEqual(self.wait_exit(joiner), 5)
         self.assertEqual(self.down_count(), 1)
+
+    def test_joining_stop_and_replacement_wait_on_a_failing_held_down(self) -> None:
+        self.set_mode(down_barrier=True, down_exit=5)
+        first = self.start_dev("--headless", name="wrapper1")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), first)
+        self.wait_for(lambda: profile_env.read_teardown_owner(self.repo, "hybrid") is not None, first)
+        first_token = profile_env.read_teardown_owner(self.repo, "hybrid")["token"]
+        stopper = self.start_dev("stop", name="stopper")
+        self.wait_for(lambda: self.down_count() >= 1, stopper)
+        replacement = self.start_dev("--headless", name="wrapper2")
+        time.sleep(0.5)
+        self.assertIsNone(stopper.poll())
+        self.assertIsNone(replacement.poll())
+        self.assertEqual(profile_env.read_teardown_owner(self.repo, "hybrid")["token"], first_token)
+        self.assertEqual(self.down_count(), 1)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(first), 5)
+        self.assertEqual(self.wait_exit(stopper), 5)
+        self.wait_for(
+            lambda: (profile_env.read_teardown_owner(self.repo, "hybrid") or {}).get("token") not in (None, first_token),
+            replacement,
+        )
+        self.assertEqual(self.wait_exit(replacement), 5)
+        self.assertEqual(self.down_count(), 2)
+        calls = self.calls()
+        self.assertLess(calls.index("down-end"), len(calls) - 1 - calls[::-1].index("container hybrid down"))
 
 
 if __name__ == "__main__":

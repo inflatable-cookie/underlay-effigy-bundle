@@ -253,7 +253,11 @@ Record claims and teardown transitions are single locked, verified
 sections, so a replacement cannot slip between a check and its write. A
 new run's claim also waits for an already-started teardown to settle
 before it lands, so a replacement never starts while the old `down` is
-still acting on the same environment.
+still acting on the same environment. Results are kept per run token and
+never deleted by a claim (only week-old files are swept), and a claim
+waits for a live old owner's final result before replacing its record,
+so a stop joining the old run still propagates its outcome — a failed
+teardown included — after the replacement has landed.
 `down` itself runs in a short-lived child shim (`_down_child`) that
 publishes the `down` exit code under the run token: a wrapper or takeover
 winner killed mid-teardown still leaves its outcome recorded, and a
