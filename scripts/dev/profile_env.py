@@ -539,6 +539,7 @@ def run_detached(repo: Path, container: str, tui: str, extra: tuple[str, ...]) -
     A start that fails stops what it started, so a failed `--detach` never
     leaves a half-started stack behind.
     """
+    clear_startup_failure(repo, container)
     child_env = {**nested_environment(), SESSION_HEADLESS_ENV: "1"}
     started = subprocess.run(
         ["effigy", "--repo", str(repo), tui, *extra], env=child_env, check=False

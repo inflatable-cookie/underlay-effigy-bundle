@@ -182,6 +182,7 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   containers.
 - A hybrid session whose start fails (`container hybrid up` or the object-store
   bootstrap) exits non-zero under `--headless` as soon as the failure is known,
+  ends the run promptly under `--detach` instead of idling in the background,
   and still exits non-zero when an explicit stop follows it, instead of idling
   until stopped and reporting success. The interactive TUI is unchanged: it
   shows the failure and waits for the operator to quit. A session that started

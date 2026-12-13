@@ -562,6 +562,27 @@ class DevFlagsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn(profile_env.SESSION_HEADLESS_ENV, popen.call_args.kwargs["env"])
 
+    def test_a_stale_failure_marker_does_not_fail_the_next_clean_run(self) -> None:
+        self.patch_terminal(False)
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.record_startup_failure(root, "hybrid", 3)
+            tui = mock.Mock(**{"wait.return_value": 0})
+            with mock.patch.object(profile_env.subprocess, "Popen", return_value=tui), \
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+                code = profile_env.run_dev(root, "hybrid", "dev:hybrid:tui", ("--headless",))
+            self.assertEqual(code, 0)
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
+
+    def test_detach_clears_a_stale_failure_marker(self) -> None:
+        self.patch_terminal(False)
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.record_startup_failure(root, "hybrid", 3)
+            with mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+                self.assertEqual(profile_env.run_dev(root, "hybrid", "dev:hybrid:tui", ("--detach",)), 0)
+            self.assertEqual(profile_env.startup_failure(root, "hybrid"), 0)
+
     def test_the_environment_flag_selects_headless_without_a_terminal(self) -> None:
         self.patch_terminal(False)
         tui = mock.Mock(**{"wait.return_value": 0})
