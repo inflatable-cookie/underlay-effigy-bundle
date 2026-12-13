@@ -133,6 +133,19 @@ class SecretGenerateTest(unittest.TestCase):
         (fx.consumer / "scripts" / "extra-secrets.rhai").write_text(EXTRA_SCRIPT, encoding="utf-8")
         return fx
 
+    def assert_vault_snapshot_unchanged(
+        self, fx: Fixture, before: dict[str, str | None], absent: set[str]
+    ) -> None:
+        """Check every snapshotted key: `absent` names stay missing, the rest
+        keep their exact pre-call digests. Values never leave the vault."""
+        for name, old in before.items():
+            with self.subTest(name=name):
+                if name in absent:
+                    self.assertIsNone(stored_value(fx, name), name)
+                else:
+                    self.assertIsNotNone(old, name)
+                    self.assertEqual(digest(stored_value(fx, name)), old, name)
+
     # 1. Bundle default: the hook is the bundle generator, the extra task is a no-op.
     def test_default_hook_stores_bundle_keys_and_runs_no_extra(self) -> None:
         fx = self.fixture()
@@ -223,13 +236,15 @@ class SecretGenerateTest(unittest.TestCase):
         self.assertEqual(entry["default"], "")
 
     # 7. Only the private half present, no --force: the chain refuses before
-    #    any write, so the missing half stays missing and the extra step never
-    #    runs (its key stays missing too). Compared by hash, never by value.
+    #    any write. The full pre-call vault snapshot (every bundle key plus the
+    #    extra key, by hash) is unchanged afterwards except the deliberately
+    #    removed halves, which stay missing — so the extra step never ran and
+    #    no other key was touched either. Compared by hash, never by value.
     def test_lone_private_half_refuses_without_force(self) -> None:
         fx = self.extra_fixture()
         self.assertEqual(run(fx, "secrets", "init").returncode, 0)
-        before = digest(stored_value(fx, "auth_jwt_private_key"))
-        self.assertIsNotNone(before)
+        before = {name: digest(stored_value(fx, name)) for name in GENERATED | {"app_extra_key"}}
+        self.assertTrue(all(value is not None for value in before.values()))
         self.assertEqual(run(fx, "secrets", "unset", "auth_jwt_public_key").returncode, 0)
         self.assertEqual(run(fx, "secrets", "unset", "app_extra_key").returncode, 0)
 
@@ -238,16 +253,17 @@ class SecretGenerateTest(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0, text)
         self.assertIn("auth_jwt_public_key is missing", text)
         self.assertIn("--force", text)
-        self.assertEqual(digest(stored_value(fx, "auth_jwt_private_key")), before)
-        self.assertIsNone(stored_value(fx, "auth_jwt_public_key"))
-        self.assertIsNone(stored_value(fx, "app_extra_key"))
+        self.assert_vault_snapshot_unchanged(
+            fx, before, {"auth_jwt_public_key", "app_extra_key"}
+        )
 
-    # 8. Only the public half present, no --force: same refusal, mirrored.
+    # 8. Only the public half present, no --force: same refusal, mirrored;
+    #    the full vault snapshot is unchanged except the removed halves.
     def test_lone_public_half_refuses_without_force(self) -> None:
         fx = self.extra_fixture()
         self.assertEqual(run(fx, "secrets", "init").returncode, 0)
-        before = digest(stored_value(fx, "auth_jwt_public_key"))
-        self.assertIsNotNone(before)
+        before = {name: digest(stored_value(fx, name)) for name in GENERATED | {"app_extra_key"}}
+        self.assertTrue(all(value is not None for value in before.values()))
         self.assertEqual(run(fx, "secrets", "unset", "auth_jwt_private_key").returncode, 0)
         self.assertEqual(run(fx, "secrets", "unset", "app_extra_key").returncode, 0)
 
@@ -256,9 +272,9 @@ class SecretGenerateTest(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0, text)
         self.assertIn("auth_jwt_private_key is missing", text)
         self.assertIn("--force", text)
-        self.assertEqual(digest(stored_value(fx, "auth_jwt_public_key")), before)
-        self.assertIsNone(stored_value(fx, "auth_jwt_private_key"))
-        self.assertIsNone(stored_value(fx, "app_extra_key"))
+        self.assert_vault_snapshot_unchanged(
+            fx, before, {"auth_jwt_private_key", "app_extra_key"}
+        )
 
     # 9. Either lone half with --force: both halves rotate and match, proved by
     #    deriving the public key from the private blob (hashes compared, values
