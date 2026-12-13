@@ -264,17 +264,28 @@ run = [
   { task = "{{ sel_front }}/validate" },
 {% endif %}]
 
-# With `checks.parallel`, each JavaScript package's `validate` runs its
-# `health` checks too, so `qa` runs them once, through `validate`, instead of
-# once for `health` and again for `validate`. Standalone `health` stays complete.
+# With `checks.parallel`, each JavaScript package's `qa` owns its validate and
+# QA-only steps. Keep sibling, docs and API checks at the root, and run the
+# package QA selectors together so `qa` does not repeat their validate steps.
+# Standalone `health` and `validate` stay complete.
 [tasks.qa]
 group = "Validation"
-description = "Run full health, validation, and docs QA checks"
+description = "Run full health, validation, package QA, and docs QA checks"
 run = [
 {% if inputs.checks.parallel %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/health" },
 {% endif %}  { task = "{{ sel_api }}/health" },
+{% if inputs.sources.siblings %}  { task = "underlay/validate" },
+{% endif %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/validate" },
+{% endif %}  { task = "{{ sel_api }}/validate" },
+  { parallel = [
+      { task = "{{ sel_client }}/qa" },
+{% if inputs.dirs.ui %}      { task = "{{ sel_ui }}/qa" },
+{% endif %}      { task = "{{ sel_admin }}/qa" },
+      { task = "{{ sel_front }}/qa" },
+    ], concurrency = {{ 4 if inputs.dirs.ui else 3 }} },
 {% else %}  { task = "health" },
-{% endif %}  { task = "validate" },
+  { task = "validate" },
+{% endif %}
 {% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/qa:docs" },
   { task = "{{ sel_docs }}/qa:northstar" },
 {% endif %}]

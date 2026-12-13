@@ -498,6 +498,7 @@ run = "cd {repo} && bun install --frozen-lockfile"
         for name in ("health", "validate"):
             self.assertTrue(all("task" in step for step in default[name]["run"]), name)
         self.assertEqual([step["task"] for step in default["qa"]["run"][:2]], ["health", "validate"])
+        self.assertNotIn("parallel", json.dumps(default["qa"]["run"]))
 
         tasks = self.fixture(inputs={**inputs, "checks.parallel": True}).effective()["tasks"]
         for name in ("health", "validate"):
@@ -511,12 +512,20 @@ run = "cd {repo} && bun install --frozen-lockfile"
             self.assertEqual(steps[-1]["concurrency"], 4)
             # Everything before the group (docs, api, siblings) stays sequential and first.
             self.assertTrue(all("task" in step for step in steps[:-1]), name)
-        qa = [step["task"] for step in tasks["qa"]["run"]]
-        self.assertNotIn("health", qa)
-        self.assertIn("validate", qa)
-        # No member health task runs in qa either: each package's `validate` is its only JS check.
-        members = {"app-client/health", "packages/ui/health", "app-admin/health", "app-front/health"}
-        self.assertFalse(members & set(qa), qa)
+        qa = tasks["qa"]["run"]
+        qa_tasks = [step["task"] for step in qa if "task" in step]
+        self.assertEqual(
+            qa_tasks,
+            ["docs/health", "app-api/health", "docs/validate", "app-api/validate", "docs/qa:docs", "docs/qa:northstar"],
+        )
+        self.assertNotIn("validate", qa_tasks)  # root validate would repeat every JavaScript package's validate
+        qa_group = next(step["parallel"] for step in qa if "parallel" in step)
+        self.assertEqual(
+            [member["task"] for member in qa_group],
+            ["app-client/qa", "packages/ui/qa", "app-admin/qa", "app-front/qa"],
+        )
+        self.assertEqual(next(step["concurrency"] for step in qa if "parallel" in step), 4)
+        self.assertEqual(len([member for member in qa_group if member["task"].endswith("/qa")]), 4)
 
     def test_unknown_test_inputs_make_dev_test_refuse_instead_of_guessing(self) -> None:
         typo = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.test_services": "postgress"}).effective()

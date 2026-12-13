@@ -281,10 +281,15 @@ Root `health` and `validate` then run the `client`, `ui`, `admin` and `front`
 catalogs together (one `parallel` step, every member runs, a failing member
 fails the task) after the docs, sibling and API checks. Set it only when those
 catalogs do not need one another's build output and each package's `validate`
-includes its `health` checks: `qa` then runs `docs` and `api` health once and
-the JavaScript catalogs once, through `validate`. Standalone `health` and
-`validate` stay complete. Each package's own tasks (config generation, `sync`,
-`svelte-check`) are the consumer's.
+includes its `health` checks. Root `qa` keeps sibling, docs and API checks at
+the root, then runs each JavaScript package's `qa` selector in parallel. Each
+JavaScript package must expose a `qa` selector, which must run its own
+`validate` and add package QA-only work such as a production build. This lets
+root `qa` include those checks without running package validation twice.
+Standalone `health` and `validate` stay complete. With `checks.parallel`
+omitted or false, root `qa` keeps its current
+`health` plus `validate` composition; consumers without package `qa` selectors
+can leave the option off.
 
 ## Development profile tooling
 
