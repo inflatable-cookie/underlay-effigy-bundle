@@ -282,6 +282,18 @@ run = [
 {% set hybrid_default = inputs.profiles.enabled and inputs.profiles.dev == "hybrid" %}
 # Managed panes enter the guest through ordinary task selectors. Resolve bundle
 # paths there so setup and the release server use the mounted Git bundle.
+# Pane setup steps run in the guest, so they reference the internal
+# `workspace:<pane>:prepare` tasks directly (`{ task = ... }`, resolved at plan
+# time) instead of shelling out through `effigy <selector>`. A selector would
+# re-resolve through consumer catalogs at run time, where a consumer override
+# can substitute a host-only task (for example a consumer `workspace:js:prepare`
+# that installs into the checkout) that cannot run in the guest. Host-side
+# preparation belongs in bootstrap setup and host tasks, not in these slots.
+# The session sets `health_wait` without `health_wait_timeout_secs` on purpose:
+# bundle task fields merge key by key into a consumer override, so an inherited
+# timeout would strand a consumer that turns the wait off with a bare
+# `health_wait = false` (Effigy refuses the pair). A consumer that needs a
+# non-default window sets both fields explicitly.
 {% set ui_setup_args %}"{{ inputs.dirs.front or '' }}" "{{ inputs.dirs.admin or '' }}" "{{ inputs.dirs.client or '' }}" "{{ inputs.dirs.ui or '' }}" "{% if inputs.sources.siblings %}{{ inputs.sources.underlay or '../underlay' }}{% endif %}" "{% if inputs.sources.siblings %}{{ inputs.sources.poodle or '../poodle' }}{% endif %}"{% endset %}
 {% set container_ui = [("front", inputs.dirs.front or "app-front", inputs.front_port, 6, 1), ("admin", inputs.dirs.admin or "app-admin", inputs.admin_port, 5, 2)] %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
@@ -309,10 +321,9 @@ container_lifecycle = true
 secrets = "required"
 gateway = true
 health_wait = true
-health_wait_timeout_secs = 900
 concurrent = [
-  { name = "front", task = "{{ sel_front }}/dev", setup = [{ run = "cd {repo} && effigy workspace:front:prepare" }], start = 6, tab = 1 },
-  { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ run = "cd {repo} && effigy workspace:admin:prepare" }], start = 5, tab = 2 },
+  { name = "front", task = "{{ sel_front }}/dev", setup = [{ task = "workspace:front:prepare" }], start = 6, tab = 1 },
+  { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ task = "workspace:admin:prepare" }], start = 5, tab = 2 },
   { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
   { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
@@ -331,9 +342,8 @@ container_lifecycle = true
 secrets = "required"
 gateway = true
 health_wait = true
-health_wait_timeout_secs = 900
 concurrent = [
-{% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ run = "cd {repo} && effigy workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
+{% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ task = "workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
 {% endfor %}  { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
   { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },

@@ -248,7 +248,8 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertEqual(release["run"], f"effigy {serve}")
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
-                self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
+                self.assertEqual(entry["setup"], [{"task": setup}])
+                self.assertNotIn("effigy", json.dumps(entry["setup"]))
         for pane in ("api", "jobs"):
             selector = f"workspace:rust:{pane}"
             self.assertEqual(tasks[selector]["run_in"], "either")
@@ -258,7 +259,94 @@ class BootstrapSourcesTest(unittest.TestCase):
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
                 self.assertEqual(entry["run"], f"effigy {selector}")
-                self.assertEqual(tasks[profile]["health_wait_timeout_secs"], 900)
+        # The session waits for readiness but carries no explicit timeout: bundle
+        # task fields merge key by key into a consumer override, so an inherited
+        # `health_wait_timeout_secs` would strand a bare `health_wait = false`.
+        for profile in ("dev:container", "dev:container:release"):
+            self.assertTrue(tasks[profile]["health_wait"])
+            self.assertNotIn("health_wait_timeout_secs", tasks[profile])
+
+    # 3b2. Acowtancy-shaped container override: the session sets only
+    # `health_wait = false`, and the admin pane setup references the
+    # consumer's host-only `workspace:js:prepare`. Bundle task fields merge
+    # key by key into the override, so the bundle must not contribute a
+    # dangling `health_wait_timeout_secs`; and the bundle's own setup slots
+    # must reference guest-safe internal tasks, never the host preparation.
+    ACOWTANCY_INPUTS = {
+        "sources.siblings": False,
+        "profiles.enabled": True, "profiles.dev": "hybrid",
+        "host": "acowtancy.test", "workspace_subdir": "acowtancy",
+        "databases": ["acowtancy", "acowtancy_test"],
+        "dirs.api": "apps/farmyard", "dirs.front": "apps/cream",
+        "dirs.admin": "apps/dairy", "dirs.ui": "packages/froyo",
+        "dirs.client": "packages/cattle-grid",
+        "catalogs.api": "farmyard", "catalogs.front": "cream",
+        "catalogs.admin": "dairy", "catalogs.ui": "froyo",
+        "catalogs.client": "cattle-grid",
+    }
+    ACOWTANCY_OVERRIDE = """
+[tasks]
+"dev:container" = { group = "Development", description = "Run development container", mode = "tui", container_lifecycle = true, gateway = true, health_wait = false, secrets = "required", concurrent = [
+  { name = "front", task = "cream/dev", start = 6, tab = 1, after = ["environment"] },
+  { name = "admin", task = "dairy/dev", setup = [{ task = "workspace:js:prepare" }], start = 5, tab = 2, after = ["environment"] },
+  { name = "api", task = "farmyard/dev:api", start = 4, tab = 3, after = ["environment"] },
+  { name = "jobs", task = "farmyard/dev:jobs", start = 3, tab = 4, after = ["environment"] },
+  { role = "shell", service = "workspace", start = 2, tab = 5 },
+  { role = "lifecycle", start = 1, tab = 6 },
+] }
+
+[tasks."workspace:js:prepare"]
+group = "Operations"
+description = "Prepare workspace js prepare"
+run_in = "host"
+lock = "js-workspace-install"
+run = "cd {repo} && bun install --frozen-lockfile"
+"""
+    SESSION_STUBS = {
+        "apps/cream": ("cream", ["dev"]),
+        "apps/dairy": ("dairy", ["dev"]),
+        "apps/farmyard": ("farmyard", ["dev:api", "dev:jobs"]),
+    }
+
+    def stub_session_tasks(self, fx: Fixture) -> None:
+        for path, (alias, names) in self.SESSION_STUBS.items():
+            body = "[catalog]\n" + f'alias = "{alias}"\n'
+            for name in names:
+                body += f'\n[tasks."{name}"]\nrun = "true"\nrun_in = "either"\n'
+            (fx.consumer / path / "effigy.toml").write_text(body, encoding="utf-8")
+
+    def plan_session(self, fx: Fixture, selector: str = "dev:container") -> dict:
+        payload = envelope(["--plan", selector], fx.consumer)
+        self.assertTrue(payload.get("ok"), f"effigy --plan {selector} refused: {payload.get('error')}")
+        return payload["result"]
+
+    def test_acowtancy_shaped_override_turns_off_health_wait_without_clearing_a_field(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
+        self.stub_session_tasks(fx)
+        task = fx.effective()["tasks"]["dev:container"]
+        self.assertFalse(task["health_wait"])
+        self.assertNotIn("health_wait_timeout_secs", task)
+        self.plan_session(fx)
+
+    def test_acowtancy_shaped_override_keeps_its_host_preparation_out_of_bundle_setups(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
+        self.stub_session_tasks(fx)
+        task = fx.effective()["tasks"]["dev:container"]
+        admin = next(entry for entry in task["concurrent"] if entry.get("name") == "admin")
+        self.assertEqual(admin["setup"], [{"task": "workspace:js:prepare"}])
+        prepare = fx.effective()["tasks"]["workspace:js:prepare"]
+        self.assertEqual(prepare["run_in"], "host")
+        self.plan_session(fx)
+
+    def test_bundle_default_session_setups_stay_in_the_guest(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        for profile in ("dev:container", "dev:container:release"):
+            for pane in ("front", "admin"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry.get("name") == pane)
+                self.assertEqual(entry["setup"], [{"task": f"workspace:{pane}:prepare"}])
+        self.plan_session(fx)
 
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the
