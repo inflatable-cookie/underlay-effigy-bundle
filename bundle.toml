@@ -305,3 +305,10 @@ name = "checks.parallel"
 type = "bool"
 description = "Run the independent JavaScript catalogs (client, ui, admin, front) of the root `health` and `validate` concurrently instead of in sequence, and have `qa` run each of them once through `validate`. Set it only when those catalogs do not depend on one another's build output and each `validate` includes its `health` checks. Standalone `health` and `validate` stay complete and a failing member still fails the task. Omitted or false keeps the sequential tasks unchanged."
 default = false
+
+[[inputs]]
+name = "secrets.generate_extra"
+type = "string"
+description = "Optional consumer Rhai script, relative to the consumer repo, that runs after the bundle's dev secret generator stores its keys. The bundle generator calls it through the `secrets:generate-extra` task. It adds its own keys with `secrets::set_many` and must declare them under `[secrets.keys]` with the `rhai` target. Empty runs nothing extra."
+default = ""
+example = "scripts/generate-app-secrets.rhai"

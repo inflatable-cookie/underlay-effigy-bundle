@@ -40,4 +40,9 @@ if generated.len() > 0 {
     log("[ok] stored " + generated.len().to_string() + " generated secret(s)");
 }
 
+// A consumer's extra generator runs as its own task, after the keys above are
+// stored, so it can see them. The task is a no-op unless `secrets.generate_extra`
+// names a script.
+task::run("secrets:generate-extra", []);
+
 log("[ok] local dev secret generation complete");

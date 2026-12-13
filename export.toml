@@ -170,6 +170,16 @@ required = false
 targets = ["tasks", "containers"]
 description = "Google OAuth client secret when Google login is enabled."
 
+# The bundle's `[secrets.vault].generate` hook (scripts/generate-dev-secrets.rhai)
+# calls this task after it has stored the bundle's keys, so a consumer's extra
+# generator sees them. Empty `secrets.generate_extra` leaves the task a no-op.
+[tasks."secrets:generate-extra"]
+visibility = "internal"
+group = "Maintenance"
+description = "Run the consumer's extra dev secret generator when secrets.generate_extra names one"
+{% if inputs.secrets.generate_extra %}run = [{ rhai = "{{ inputs.secrets.generate_extra }}" }]{% else %}run = "true"{% endif %}
+run_in = "host"
+
 {% if inputs.workspace.js_root %}
 # One frozen root install for the whole JavaScript workspace. Consumers on the
 # `apps/*` / `packages/*` contract own a single root `package.json` + `bun.lock`,
