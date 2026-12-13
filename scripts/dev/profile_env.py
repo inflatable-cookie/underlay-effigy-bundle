@@ -235,9 +235,6 @@ def app_environment(report: dict, status: dict, declared: dict[str, str], databa
     api = urlsplit(origins["api"])
     https_port = api.port or 443
     return {
-        "PUBLIC_HOST": api.hostname,
-        "PUBLIC_SCHEME": "https",
-        "PUBLIC_PORT": str(https_port),
         "CORS_ORIGINS": f"{origins['front']},{origins['admin']}",
         # Effigy's cookie_domain follows the first service route, not the
         # app listeners, so derive it from the app hosts themselves.
