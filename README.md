@@ -205,6 +205,18 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   container, so a consumer session override must keep host-only preparation
   out of those slots (a host-only task there fails the session start); host
   preparation belongs in bootstrap setup and host tasks.
+- The whole-stack container sessions' Rust workloads now receive the
+  hybrid profile's service-connection settings as task env on the internal
+  guest tasks (`workspace:rust:api`, `workspace:rust:jobs`): `DATABASE_URL`
+  at the plain `postgres` service name, `SMTP_HOST=mailpit` with port 1025,
+  `EFFIGY_PROFILE_S3_ENDPOINT=http://silo:9000`, `EFFIGY_PROFILE_BUCKET`,
+  and the declared gateway S3 public URL. Environment wins over a
+  consumer's committed `config/effigy.toml`, so a linked worktree (whose
+  container DNS is scoped to its own base domain) starts the API instead
+  of failing DNS on the declared `postgres.<host>` URL. Browser-facing
+  origins are unchanged. A consumer session override that replaces the
+  API/jobs panes with its own tasks does not pass through these guest
+  tasks, so it supplies its own service env on those tasks instead.
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.

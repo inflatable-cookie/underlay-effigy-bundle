@@ -388,6 +388,26 @@ class DevTestCycleTest(unittest.TestCase):
             self.assertNotIn(name, env)
 
 
+class ContainerEnvironmentTest(unittest.TestCase):
+    def test_plain_service_names_and_the_hybrid_credentials(self) -> None:
+        env = profile_env.container_environment("acme", "acme-media", "https://s3.acme.test")
+        self.assertEqual(env, {
+            "DATABASE_URL": "postgres://postgres:secret@postgres:5432/acme",
+            "SMTP_HOST": "mailpit",
+            "SMTP_PORT": "1025",
+            "EFFIGY_PROFILE_BUCKET": "acme-media",
+            "EFFIGY_PROFILE_S3_ENDPOINT": "http://silo:9000",
+            "EFFIGY_PROFILE_S3_PUBLIC_URL": "https://s3.acme.test",
+        })
+        # Every server-side address is a plain Compose service name, so it
+        # resolves in a linked worktree whose DNS is scoped to its own base
+        # domain; only the browser-facing public URL carries a `.test` name.
+        for key, value in env.items():
+            if key != "EFFIGY_PROFILE_S3_PUBLIC_URL":
+                self.assertNotIn(".test", value, key)
+                self.assertNotIn("127.0.0.1", value, key)
+
+
 class DatabaseEnvironmentTest(unittest.TestCase):
     def test_database_only_environment_is_the_database_url_alone(self) -> None:
         self.assertEqual(

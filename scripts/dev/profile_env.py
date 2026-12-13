@@ -288,6 +288,32 @@ def gateway_ca_file(env: dict[str, str], mkcert_caroot=None) -> str | None:
     return str(candidate) if candidate is not None and candidate.is_file() else None
 
 
+def container_environment(database: str, bucket: str, s3_public_url: str) -> dict[str, str]:
+    """Service connections for the in-container Rust workloads.
+
+    The container-mode twin of `app_environment`'s service subset: the same
+    variables and credentials, addressed by plain Compose service names
+    instead of published loopback ports. Plain names resolve in every
+    checkout, while a linked worktree scopes container DNS to its own base
+    domain and the declared `postgres.<host>` name stops resolving inside
+    the guest. `export.toml` renders this same set as task env on the
+    `workspace:rust:*` guest tasks; the fixture tests pin the two together
+    so the modes do not drift. The S3 public URL stays the declared gateway
+    name (the apps' container-mode default); browser-facing origins are
+    not part of this set.
+    """
+    return {
+        "DATABASE_URL": (
+            f"postgres://{DATABASE_USER}:{DATABASE_PASSWORD}@postgres:{POSTGRES_PORT}/{database}"
+        ),
+        "SMTP_HOST": "mailpit",
+        "SMTP_PORT": str(SMTP_PORT),
+        "EFFIGY_PROFILE_BUCKET": bucket,
+        "EFFIGY_PROFILE_S3_ENDPOINT": f"http://silo:{S3_PORT}",
+        "EFFIGY_PROFILE_S3_PUBLIC_URL": s3_public_url,
+    }
+
+
 def database_environment(status: dict, database: str) -> dict[str, str]:
     """The only variable a Postgres-only profile can supply: the database URL.
 

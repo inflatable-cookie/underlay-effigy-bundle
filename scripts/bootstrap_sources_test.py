@@ -16,10 +16,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "dev"))
+import profile_env  # noqa: E402
 
 BUNDLE = Path(__file__).resolve().parents[1]
 EFFIGY = os.environ.get("EFFIGY_BIN", "effigy")
@@ -265,6 +269,31 @@ class BootstrapSourcesTest(unittest.TestCase):
         for profile in ("dev:container", "dev:container:release"):
             self.assertTrue(tasks[profile]["health_wait"])
             self.assertNotIn("health_wait_timeout_secs", tasks[profile])
+
+    # 3b3. Container-mode Rust workloads carry plain-service-name connection
+    # settings, so a linked worktree (whose container DNS is scoped to its
+    # own base domain) reaches Postgres, Mailpit and Silo by the names that
+    # resolve in every checkout instead of the declared `<service>.<host>`
+    # names that only resolve in the primary checkout. The rendered env
+    # must equal profile_env.container_environment, the twin of the hybrid
+    # profile's app_environment service subset, so the modes do not drift.
+    # It renders with profiles disabled too: container mode is the default.
+    def test_container_rust_workloads_carry_plain_service_env(self) -> None:
+        cases = [
+            ({}, profile_env.container_environment("fixture", "fixture-underlay-media", "https://s3.fixture.test")),
+            ({"project_name": "acme-dev", "host": "acme.test", "databases": ["acme", "acme_test"]},
+             profile_env.container_environment("acme", "acme-media", "https://s3.acme.test")),
+            ({"host": "acme.test", "routes.s3": "blob"},
+             profile_env.container_environment("fixture", "fixture-underlay-media", "https://blob.acme.test")),
+        ]
+        for inputs, expected in cases:
+            tasks = self.fixture(inputs=inputs).effective()["tasks"]
+            for workload in ("api", "jobs"):
+                self.assertEqual(tasks[f"workspace:rust:{workload}"]["env"], expected, workload)
+            for value in expected.values():
+                self.assertNotIn("@postgres.", value)
+                self.assertNotIn("@mailpit.", value)
+                self.assertNotIn("//silo.", value)
 
     # 3b2. Acowtancy-shaped container override: the session sets only
     # `health_wait = false`, and the admin pane setup references the

@@ -322,6 +322,28 @@ the host (`run_in = "host"`)`` then ``setup exited 1``) and the session
 fails to start. Host preparation belongs in bootstrap setup and host tasks,
 before the session enters the guest.
 
+The Rust panes enter through the internal `workspace:rust:api` and
+`workspace:rust:jobs` guest tasks, and those tasks carry the container
+mode's service-connection env: `DATABASE_URL`, `SMTP_HOST`/`SMTP_PORT`,
+`EFFIGY_PROFILE_BUCKET`, `EFFIGY_PROFILE_S3_ENDPOINT` and
+`EFFIGY_PROFILE_S3_PUBLIC_URL`, rendered by `export.toml` and mirrored by
+`profile_env.container_environment` (the fixture tests pin the two
+together). Server-side addresses use the plain Compose service names
+(`postgres`, `mailpit`, `silo`), which resolve in every checkout. A linked
+worktree scopes its container DNS to its own base domain
+(`<host>` declared, `acme-w<key>.test` effective), so a consumer's
+committed `postgres.<host>` config URL does not resolve inside the guest
+and the API exits on first database contact; the environment wins over
+that config. This is the same variable set and credentials hybrid's
+`app_environment` supplies, addressed by service name instead of
+published loopback port. The S3 public URL stays the declared gateway
+name, matching the apps' container-mode default; browser-facing origins
+are not part of this set and are unchanged. Session-level task env does
+not reach the panes (Effigy folds env into the rendered pane tasks, not
+the session), which is why the env sits on the guest tasks. A consumer
+session override that replaces the API/jobs panes with its own tasks
+bypasses these guest tasks and supplies its own service env there.
+
 ### Release modes
 
 Operator ruling (2026-10-19): two release twins test the Svelte front and
