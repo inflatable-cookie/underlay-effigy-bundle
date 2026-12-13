@@ -290,6 +290,10 @@ class BootstrapTest(unittest.TestCase):
             profile_env.bootstrap(Path("/repo"), "hybrid", {})
 
 
+def completed(code: int = 0, out: str = "", err: str = "") -> mock.Mock:
+    return mock.Mock(returncode=code, stdout=out, stderr=err)
+
+
 class DevTestCycleTest(unittest.TestCase):
     def test_empty_task_refuses_before_any_effigy_call(self) -> None:
         with mock.patch.object(profile_env, "effigy") as effigy:
@@ -297,19 +301,41 @@ class DevTestCycleTest(unittest.TestCase):
                 profile_env.run_test(Path("/repo"), "test", "", 60, {})
             effigy.assert_not_called()
 
+    def test_each_run_wipes_the_test_volumes_before_it_starts(self) -> None:
+        with mock.patch.object(profile_env, "effigy", return_value=completed()) as effigy, \
+             mock.patch.object(profile_env, "bootstrap"), \
+             mock.patch.object(profile_env, "resolved_environment", return_value={}), \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+            profile_env.run_test(Path("/repo"), "test", "acme-api/test", 60, {})
+        calls = [call.args[1:] for call in effigy.call_args_list]
+        self.assertEqual(calls[0], ("container", "test", "reset", "--wipe-data", "--yes"))
+        self.assertEqual(calls[1], ("container", "test", "up", "--detach"))
+        self.assertEqual(calls[-1], ("container", "test", "down"))
+
+    def test_only_the_disposable_test_containers_may_be_wiped(self) -> None:
+        for container in ("hybrid", "hybrid-release", "stack", "managed-db"):
+            with mock.patch.object(profile_env, "effigy") as effigy:
+                with self.assertRaisesRegex(profile_env.ProfileError, "refusing to wipe"):
+                    profile_env.run_test(Path("/repo"), container, "acme-api/test", 60, {})
+                effigy.assert_not_called()
+
     def test_failed_startup_still_tears_down(self) -> None:
-        failed = mock.Mock(returncode=1, stderr="boom", stdout="")
-        ok = mock.Mock(returncode=0, stderr="", stdout="")
-        with mock.patch.object(profile_env, "effigy", side_effect=[ok, failed, ok]) as effigy:
+        with mock.patch.object(profile_env, "effigy", side_effect=[completed(), completed(1, err="boom"), completed()]) as effigy:
             with self.assertRaisesRegex(profile_env.ProfileError, "up failed"):
                 profile_env.run_test(Path("/repo"), "test", "acme-api/test", 60, {})
         calls = [call.args[1:] for call in effigy.call_args_list]
-        self.assertEqual(calls[0], ("container", "test", "reset"))
+        self.assertEqual(calls[0], ("container", "test", "reset", "--wipe-data", "--yes"))
         self.assertEqual(calls[-1], ("container", "test", "down"))
 
+    def test_failed_wipe_never_starts_the_stack_and_still_tears_down(self) -> None:
+        with mock.patch.object(profile_env, "effigy", side_effect=[completed(1, err="locked"), completed()]) as effigy:
+            with self.assertRaisesRegex(profile_env.ProfileError, "reset failed"):
+                profile_env.run_test(Path("/repo"), "test-db", "acme-api/test", 60, {}, database_only=True)
+        calls = [call.args[1:] for call in effigy.call_args_list]
+        self.assertEqual(calls, [("container", "test-db", "reset", "--wipe-data", "--yes"), ("container", "test-db", "down")])
+
     def test_timeout_returns_124_and_tears_down(self) -> None:
-        ok = mock.Mock(returncode=0, stderr="", stdout="")
-        with mock.patch.object(profile_env, "effigy", return_value=ok) as effigy, \
+        with mock.patch.object(profile_env, "effigy", return_value=completed()) as effigy, \
              mock.patch.object(profile_env, "bootstrap"), \
              mock.patch.object(profile_env, "resolved_environment", return_value={}), \
              mock.patch.object(profile_env.subprocess, "run",
@@ -317,18 +343,61 @@ class DevTestCycleTest(unittest.TestCase):
             self.assertEqual(profile_env.run_test(Path("/repo"), "test", "acme-api/test", 1, {}), 124)
         self.assertEqual(effigy.call_args_list[-1].args[1:], ("container", "test", "down"))
 
+    def test_failing_selector_returns_its_code_and_tears_down(self) -> None:
+        with mock.patch.object(profile_env, "effigy", return_value=completed()) as effigy, \
+             mock.patch.object(profile_env, "resolved_environment", return_value={"DATABASE_URL": "postgres://x"}), \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed(7)) as run:
+            code = profile_env.run_test(Path("/repo"), "test-db", "acme-api/test", 60, {}, database_only=True)
+        self.assertEqual(code, 7)
+        self.assertEqual(run.call_args.kwargs["env"]["DATABASE_URL"], "postgres://x")
+        self.assertEqual(effigy.call_args_list[-1].args[1:], ("container", "test-db", "down"))
+
+    def test_database_only_run_skips_the_object_store_and_the_app_environment(self) -> None:
+        with mock.patch.object(profile_env, "effigy", return_value=completed()), \
+             mock.patch.object(profile_env, "bootstrap") as bootstrap, \
+             mock.patch.object(profile_env, "hosts_report") as hosts, \
+             mock.patch.object(profile_env, "status_report", return_value=STATUS), \
+             mock.patch.object(profile_env, "wait_for_services") as wait, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
+            profile_env.run_test(
+                Path("/repo"), "test-db", "acme-api/test", 60, {"EFFIGY_PROFILE_DATABASE": "acme"}, database_only=True
+            )
+        bootstrap.assert_not_called()
+        hosts.assert_not_called()
+        self.assertEqual(list(wait.call_args.kwargs["probes"]), ["postgres"])
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["DATABASE_URL"], "postgres://postgres:secret@127.0.0.1:11932/acme")
+        for name in ("SMTP_HOST", "EFFIGY_PROFILE_S3_ENDPOINT", "PUBLIC_HOST", "CORS_ORIGINS"):
+            self.assertNotIn(name, env)
+
+
+class DatabaseEnvironmentTest(unittest.TestCase):
+    def test_database_only_environment_is_the_database_url_alone(self) -> None:
+        self.assertEqual(
+            profile_env.database_environment(STATUS, "acme_test"),
+            {"DATABASE_URL": "postgres://postgres:secret@127.0.0.1:11932/acme_test"},
+        )
+
+    def test_a_profile_without_postgres_refuses(self) -> None:
+        with self.assertRaisesRegex(profile_env.ProfileError, "postgres"):
+            profile_env.database_environment({"services": []}, "acme")
+
 
 class DevSessionTest(unittest.TestCase):
     def setUp(self) -> None:
-        patcher = mock.patch.object(profile_env, "vault_status", return_value="unlocked")
-        self.addCleanup(patcher.stop)
-        patcher.start()
+        for patcher in (
+            mock.patch.object(profile_env, "vault_status", return_value="unlocked"),
+            mock.patch.object(profile_env.sys.stdin, "isatty", return_value=True),
+            mock.patch.object(profile_env.sys.stdout, "isatty", return_value=True),
+            mock.patch.object(profile_env.signal, "signal"),
+        ):
+            self.addCleanup(patcher.stop)
+            patcher.start()
 
     def test_quitting_the_tui_always_stops_the_stack(self) -> None:
         tui = mock.Mock(**{"wait.return_value": 3})
         with mock.patch.object(profile_env.subprocess, "Popen", return_value=tui) as popen, \
-             mock.patch.object(profile_env.signal, "signal"), \
-             mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as run:
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
             self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 3)
         self.assertEqual(popen.call_args.args[0][0], "effigy")
         self.assertEqual(popen.call_args.args[0][-1], "dev:hybrid:tui")
@@ -339,8 +408,7 @@ class DevSessionTest(unittest.TestCase):
     def test_interrupt_during_the_tui_still_stops_the_stack(self) -> None:
         tui = mock.Mock(**{"wait.side_effect": [KeyboardInterrupt, 0]})
         with mock.patch.object(profile_env.subprocess, "Popen", return_value=tui), \
-             mock.patch.object(profile_env.signal, "signal"), \
-             mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="")) as run:
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed(1)) as run:
             self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 1)
         run.assert_called_once()
 
@@ -352,19 +420,161 @@ class DevSessionTest(unittest.TestCase):
             raise Quit
 
         with mock.patch.object(profile_env.subprocess, "run", return_value=mock.Mock(returncode=2)), \
-             mock.patch.object(profile_env, "effigy") as effigy, \
-             mock.patch.object(profile_env.signal, "signal"):
+             mock.patch.object(profile_env, "effigy") as effigy:
             with self.assertRaises(Quit):
                 profile_env.run_session(Path("/repo"), "hybrid", "dev:hybrid", idle=idle)
             effigy.assert_not_called()
 
 
+class DevFlagsTest(unittest.TestCase):
+    """`effigy dev --headless`, `--detach` and `stop` reach the managed run."""
+
+    def patch_terminal(self, interactive: bool) -> None:
+        for patcher in (
+            mock.patch.object(profile_env.sys.stdin, "isatty", return_value=interactive),
+            mock.patch.object(profile_env.sys.stdout, "isatty", return_value=interactive),
+            mock.patch.object(profile_env.signal, "signal"),
+            mock.patch.dict(profile_env.os.environ, {"EFFIGY_MANAGED_HEADLESS": ""}),
+        ):
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def test_headless_forwards_the_flag_follows_the_run_and_stops_the_stack(self) -> None:
+        self.patch_terminal(False)
+        tui = mock.Mock(**{"wait.return_value": 0})
+        with mock.patch.object(profile_env, "vault_status") as vault, \
+             mock.patch.object(profile_env.subprocess, "Popen", return_value=tui) as popen, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
+            code = profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--headless",))
+        self.assertEqual(code, 0)
+        self.assertEqual(popen.call_args.args[0][-2:], ["dev:hybrid:tui", "--headless"])
+        self.assertEqual(run.call_args.args[0][-3:], ["container", "hybrid", "down"])
+        vault.assert_not_called()  # no terminal: Effigy resolves the vault or refuses itself
+
+    def test_headless_from_a_terminal_still_unlocks_the_vault_first(self) -> None:
+        self.patch_terminal(True)
+        with mock.patch.object(profile_env, "ensure_vault_unlocked", return_value=5) as unlock, \
+             mock.patch.object(profile_env.subprocess, "Popen") as popen:
+            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--headless",)), 5)
+        unlock.assert_called_once()
+        popen.assert_not_called()
+
+    def test_the_environment_flag_selects_headless_without_a_terminal(self) -> None:
+        self.patch_terminal(False)
+        tui = mock.Mock(**{"wait.return_value": 0})
+        with mock.patch.dict(profile_env.os.environ, {"EFFIGY_MANAGED_HEADLESS": "1"}), \
+             mock.patch.object(profile_env.subprocess, "Popen", return_value=tui) as popen, \
+             mock.patch.object(profile_env.subprocess, "run", return_value=completed()):
+            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
+        popen.assert_called_once()
+
+    def test_a_plain_run_without_a_terminal_refuses_before_anything_starts(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "Popen") as popen, \
+             mock.patch.object(profile_env.subprocess, "run") as run, \
+             mock.patch.object(profile_env.sys, "stderr") as stderr:
+            code = profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui")
+        self.assertEqual(code, 2)
+        popen.assert_not_called()
+        run.assert_not_called()  # nothing started and nothing stopped
+        message = "".join(call.args[0] for call in stderr.write.call_args_list)
+        self.assertIn("--headless", message)
+        self.assertIn("--detach", message)
+
+    def test_detach_forwards_the_flag_and_leaves_the_stack_running(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
+            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--detach",)), 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-2:], ["dev:hybrid:tui", "--detach"])
+
+    def test_a_detach_that_fails_to_start_stops_what_it_started(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(3), completed(), completed()]) as run:
+            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("--detach",)), 3)
+        stops = [call.args[0][3:] for call in run.call_args_list[1:]]
+        self.assertEqual(stops, [["dev:hybrid:tui", "stop"], ["container", "hybrid", "down"]])
+
+    def test_stop_ends_the_run_then_the_profile(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(0)]) as run:
+            self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", ("stop",)), 0)
+        stops = [call.args[0][3:] for call in run.call_args_list]
+        self.assertEqual(stops, [["dev:hybrid:tui", "stop"], ["container", "hybrid", "down"]])
+
+    def test_stop_without_a_live_run_still_stops_the_profile(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(1, err="no live run"), completed(0)]) as run:
+            self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
+        self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+
+    def test_stop_retries_a_down_that_races_the_runs_own_teardown(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(1), completed(0)]) as run, \
+             mock.patch.object(profile_env.time, "sleep") as sleep:
+            self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
+        self.assertEqual(run.call_count, 3)
+        sleep.assert_called_once_with(profile_env.DOWN_RETRY_SECS)
+
+    def test_stop_gives_up_when_the_profile_never_comes_down(self) -> None:
+        self.patch_terminal(False)
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed()] + [completed(1)] * profile_env.DOWN_ATTEMPTS) as run, \
+             mock.patch.object(profile_env.time, "sleep"):
+            self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 1)
+        self.assertEqual(run.call_count, 1 + profile_env.DOWN_ATTEMPTS)
+
+    def test_status_and_logs_pass_through_to_the_run(self) -> None:
+        self.patch_terminal(False)
+        for control, extra in (("status", ("status",)), ("logs", ("logs", "api", "--follow"))):
+            with mock.patch.object(profile_env.subprocess, "run", return_value=completed(0)) as run:
+                profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", extra)
+            self.assertEqual(run.call_args.args[0][3:], ["dev:hybrid:tui", *extra], control)
+
+    def test_conflicting_front_ends_refuse(self) -> None:
+        self.patch_terminal(False)
+        for extra in (("--headless", "--detach"), ("--detach", "stop")):
+            with self.assertRaisesRegex(profile_env.ProfileError, "use one of"):
+                profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui", extra)
+
+
+class DevCommandLineTest(unittest.TestCase):
+    """What `effigy dev ...` hands the helper reaches `run_dev` intact."""
+
+    def run_main(self, *argv: str) -> mock.Mock:
+        with mock.patch.object(profile_env, "repo_root", return_value=Path("/repo")), \
+             mock.patch.object(profile_env, "run_dev", return_value=0) as run_dev:
+            self.assertEqual(profile_env.main(["dev", "hybrid", "--tui", "dev:hybrid:tui", *argv]), 0)
+        return run_dev
+
+    def test_a_plain_run_has_no_extra_arguments(self) -> None:
+        run_dev = self.run_main()
+        run_dev.assert_called_once_with(Path("/repo"), "hybrid", "dev:hybrid:tui", ())
+
+    def test_flags_and_controls_arrive_in_order(self) -> None:
+        for extra in (("--headless",), ("--detach",), ("stop",), ("status",), ("logs", "api", "--follow")):
+            run_dev = self.run_main(*extra)
+            self.assertEqual(run_dev.call_args.args[3], extra)
+
+    def test_other_commands_refuse_leftovers(self) -> None:
+        with mock.patch.object(profile_env, "repo_root", return_value=Path("/repo")), \
+             self.assertRaises(SystemExit):
+            profile_env.main(["bootstrap", "hybrid", "--headless"])
+
+
 class VaultUnlockTest(unittest.TestCase):
+    def setUp(self) -> None:
+        for patcher in (
+            mock.patch.object(profile_env.sys.stdin, "isatty", return_value=True),
+            mock.patch.object(profile_env.sys.stdout, "isatty", return_value=True),
+            mock.patch.object(profile_env.signal, "signal"),
+        ):
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
     def test_locked_vault_unlocks_before_the_tui(self) -> None:
         order = []
         tui = mock.Mock(**{"wait.return_value": 0})
         with mock.patch.object(profile_env, "vault_status", return_value="locked"), \
-             mock.patch.object(profile_env.signal, "signal"), \
              mock.patch.object(profile_env.subprocess, "Popen", side_effect=lambda *a, **k: order.append("tui") or tui), \
              mock.patch.object(profile_env.subprocess, "run", side_effect=lambda argv, **k: order.append(argv[3:]) or mock.Mock(returncode=0)):
             self.assertEqual(profile_env.run_dev(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
@@ -384,6 +594,46 @@ class VaultUnlockTest(unittest.TestCase):
                 with mock.patch.object(profile_env.subprocess, "run") as run:
                     self.assertEqual(profile_env.ensure_vault_unlocked(Path("/repo")), 0)
                 run.assert_not_called()
+
+
+class HostProcessLogTest(unittest.TestCase):
+    def test_finds_the_newest_log_one_level_down(self) -> None:
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo) / ".effigy" / "runtime" / "host-processes" / "hybrid"
+            older = root / "gen-a" / "api.log"
+            newer = root / "gen-b" / "api.log"
+            for path, age in ((older, 100), (newer, 10)):
+                path.parent.mkdir(parents=True)
+                path.write_text("x")
+                os.utime(path, (1_000_000 - age, 1_000_000 - age))
+            self.assertEqual(profile_env.host_process_log(Path(repo), "hybrid", "api"), newer)
+            self.assertIsNone(profile_env.host_process_log(Path(repo), "hybrid", "jobs"))
+
+    def test_temp_trees_that_vanish_mid_walk_do_not_crash_the_follower(self) -> None:
+        """Regression: a recursive walk raced Effigy's per-process temp dirs.
+
+        The headless `jobs` and `api` panes died with FileNotFoundError while
+        a Rust build created and removed entries under `tmp/<process>/`.
+        """
+        import tempfile
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo) / ".effigy" / "runtime" / "host-processes" / "hybrid"
+            log = root / "effigy" / "api.log"
+            log.parent.mkdir(parents=True)
+            log.write_text("x")
+            vanishing = root / "effigy" / "tmp" / "api" / "gen"
+            vanishing.mkdir(parents=True)
+            real_stat = Path.stat
+
+            def flaky(self, *args, **kwargs):
+                if "tmp" in self.parts:
+                    raise FileNotFoundError(self)
+                return real_stat(self, *args, **kwargs)
+
+            with mock.patch.object(Path, "stat", flaky):
+                self.assertEqual(profile_env.host_process_log(Path(repo), "hybrid", "api"), log)
 
 
 class FollowLogTest(unittest.TestCase):

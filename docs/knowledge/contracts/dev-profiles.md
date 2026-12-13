@@ -152,18 +152,74 @@ or false renders the existing container stack unchanged.
   bucket; `dev:hybrid:status`, `dev:hybrid:logs` and `dev:hybrid:down` operate
   it.
 - `test`: the same shape under `test.<host>`, minus the `jobs` worker (it
-  would claim jobs the suite seeds), so it can run beside `dev:hybrid`. `dev:test` resets its data, starts it, bootstraps the bucket,
-  runs the one `profiles.test_task` selector under `profiles.test_timeout_secs`,
-  and always stops the stack afterwards. It never implies `qa`. A run that
-  hits the timeout exits 124. The 900s default fits a bounded suite; when the
-  full suite takes longer, raise the timeout or point `test_task` at a
-  bounded selector.
+  would claim jobs the suite seeds). `dev:test` wipes its data, starts it,
+  bootstraps the bucket, runs the one `profiles.test_task` selector under
+  `profiles.test_timeout_secs`, and always stops the stack afterwards. It never
+  implies `qa`. A run that hits the timeout exits 124. The 900s default fits a
+  bounded suite; when the full suite takes longer, raise the timeout or point
+  `test_task` at a bounded selector.
+- `test-db` (opt-in with `profiles.test_services = "postgres"`): Postgres alone
+  under `test-db.<host>`. It declares no host process, route, DbGate, Mailpit
+  or Silo, so `dev:test` starts no listener and skips the bucket bootstrap, and
+  the selector receives `DATABASE_URL` and the bundle's `EFFIGY_PROFILE_*`
+  names only. It is the stack for a suite that needs only the database, and
+  the only test stack that can run while `dev:hybrid` is live: the full `test`
+  profile's API host process runs `profile:api`, the task `dev:hybrid`'s API is
+  already running, and Effigy's per-task gate refuses the second run (exit 75).
+  That gate is Effigy's; the bundle does not work around it.
+
+#### Fresh test storage
+
+Effigy's `container <name> reset` keeps persistent named volumes unless given
+`--wipe-data`, so a plain reset let `dev:test` see the previous run's rows.
+`dev:test` now runs `container <test|test-db> reset --wipe-data --yes` first.
+The wipe is limited to those two names in `profile_env.py` and to volumes the
+environment owns: the bundle declares neither with `data_from`, their project
+names end `-test` and `-test-db`, and Effigy classifies only owned volumes for
+`--wipe-data`, so the dev stack's, the container profile's and a borrowed
+volume survive. A failed wipe stops the run before anything starts. The final
+step is still `container <name> down`, so a failing or timed-out selector leaves
+no running stack, and the next run's wipe empties what it left.
+
+The `test` profile's database is `profiles.test_database` (default: the first
+`databases` entry). A consumer whose suite insists on a named test database
+sets it, for example `acme_test`; `EFFIGY_PROFILE_DATABASE` and `DATABASE_URL`
+then name it. The database must be in `databases`.
+
+The `front` and `admin` listeners of `hybrid` and `test` start beside the API,
+not after it: they read the API's public URL from `EFFIGY_PROFILE_API_PUBLIC_URL`
+(the declared route, known from the host map) unless Effigy supplies it as a
+dependency's `EFFIGY_MANAGED_HOST_API_PUBLIC_URL`. They do not depend on the
+API's readiness to serve, and the stack is ready only when the API, front and
+admin listeners have each answered their readiness path. `jobs` still depends on
+the API, and `hybrid-release` keeps both listeners behind it, since its first
+build is slow either way.
+Effigy launches listeners that are eligible to start without waiting for another
+listener's readiness, so with no dependency the Vite listeners start beside the
+API. A plain host process (no listener) holds every later entry until its own launch
+settles, and `jobs` launches only after the API is ready, so `jobs` is declared
+after the listeners. Earlier Effigy builds launched host processes one at a time
+and held each until ready, so the same declaration still works there, with no
+overlap.
 
 The API listener is ready when `profiles.api_health_path` (default
 `/v1/health`) returns 200, and front/admin when `profiles.front_health_path`
 and `profiles.admin_health_path` (default `/`) do. Each must return 200 without
 a session or rate limiting; use a public page such as `/login` when `/`
 redirects.
+
+`dev` and `dev:hybrid:session` pass their arguments to the session:
+`--headless` follows the same run as text and stops the stack when it ends,
+`--detach` starts it in the background and returns while the stack keeps running
+(a start that fails stops what it started), `status` and `logs` read the run, and
+`stop` stops the run and then the profile. Quitting or stopping the managed run
+alone leaves the containers and host listeners up, which is why `dev:hybrid:down`
+and `dev:down` stop the run first. With no terminal and none of those, the
+session refuses with exit 2 before starting or stopping anything, naming
+`--headless` and `--detach`; `EFFIGY_MANAGED_HEADLESS=1` selects headless
+as for any managed task. With no terminal the wrapper does not prompt for the
+vault: Effigy resolves it once before any front end, or refuses naming the
+fix. `dev:hybrid:release` takes the same arguments.
 
 `dev:hybrid:session` is the interactive form: a managed TUI with a
 `services` tab that runs `dev:hybrid` and shows the effective hosts, and one
@@ -431,7 +487,7 @@ The bundle keeps `proof:dev-profiles:public-origin` (helper security, opt-out,
 hook chaining and request/body preservation tests with bounded runner
 lifetime) and `test:profiles` (profile environment mapping, the native
 `HOST`/`PORT` exec seam through a fake nested selector, and release-server
-units). `proof:bootstrap-sources` renders all three profiles and asserts the
+units, the `dev` flag handling and the fresh-test-storage cycle). `proof:bootstrap-sources` renders all three profiles and asserts the
 API host process is the unchanged nested selector with its owning task,
 secrets, environment and declared readiness/route, and no second Python
 process or startup timer. The private-Effigy qualification harness

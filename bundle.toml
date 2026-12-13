@@ -228,7 +228,7 @@ example = "chromium"
 [[inputs]]
 name = "profiles.enabled"
 type = "bool"
-description = "Opt in to the host `dev:hybrid` and short-lived `dev:test` profiles: services stay in containers while the API, front and admin run on the host as Effigy managed listeners. Needs the declared 0.15 candidate floor for native managed host listeners: Effigy reserves each loopback port and passes it to the task as `HOST`/`PORT`, so no bundle adapter is involved. Omitted or false leaves the container-only stack unchanged."
+description = "Opt in to the host `dev:hybrid` and short-lived `dev:test` profiles: services stay in containers while the API, front and admin run on the host as Effigy managed listeners. Native managed host listeners date from Effigy 0.15, and the bundle now requires Effigy 0.18.3: Effigy reserves each loopback port and passes it to the task as `HOST`/`PORT`, so no bundle adapter is involved. Omitted or false leaves the container-only stack unchanged."
 default = false
 
 [[inputs]]
@@ -285,3 +285,23 @@ name = "profiles.test_timeout_secs"
 type = "integer"
 description = "Maximum run time in seconds for the `dev:test` selector before it is stopped (exit 124) and the environment torn down. Raise it, or point `profiles.test_task` at a bounded selector, when the suite runs longer."
 default = 900
+
+[[inputs]]
+name = "profiles.test_services"
+type = "string"
+description = "Which services `dev:test` starts. `full` (default) keeps the whole `test` profile: Postgres, Mailpit, DbGate and Silo in containers plus the API, front and admin listeners. `postgres` starts only a Postgres container (`test-db`) with no listeners, DbGate, Mailpit or object store, for suites that need only the database; it publishes just `DATABASE_URL`. Either way each run starts from emptied test storage."
+default = "full"
+example = "postgres"
+
+[[inputs]]
+name = "profiles.test_database"
+type = "string"
+description = "Database name the `dev:test` profile reports as `EFFIGY_PROFILE_DATABASE` and in `DATABASE_URL`. Empty uses the first entry of `databases`. It must be one of `databases`."
+default = ""
+example = "acme_test"
+
+[[inputs]]
+name = "checks.parallel"
+type = "bool"
+description = "Run the independent JavaScript catalogs (client, ui, admin, front) of the root `health` and `validate` concurrently instead of in sequence, and have `qa` run each of them once through `validate`. Set it only when those catalogs do not depend on one another's build output and each `validate` includes its `health` checks. Standalone `health` and `validate` stay complete and a failing member still fails the task. Omitted or false keeps the sequential tasks unchanged."
+default = false
