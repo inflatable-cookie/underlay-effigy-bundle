@@ -11,10 +11,20 @@ The shared secret keys are declared in `export.toml`; usage is in the
   `secrets = "required"` task when the local vault is missing or incomplete.
 - The bundle hook is `scripts/generate-dev-secrets.rhai`, a single rhai step on
   the host. It stores each generated key that is missing; existing values stay.
+- Neither entry point forwards arguments to the hook: `effigy secrets init`
+  takes no extra flags, and a required task never passes its own arguments
+  down. The hook therefore always runs without `--force`.
 - After storing its keys, the bundle generator calls the
-  `secrets:generate-extra` task (`task::run`).
+  `secrets:generate-extra` task (`task::run`) with its own `args`, so flags
+  reach the consumer's extra script as `args` there too.
 - `secrets:generate-extra` is `run = "true"` unless `secrets.generate_extra`
   names a Rhai script. The path is relative to the consumer repo.
+- The on-demand `secrets:generate-dev` task runs the same script as the hook,
+  so task arguments reach it: `effigy secrets:generate-dev` refills missing
+  keys, and `effigy secrets:generate-dev --force` rotates the bundle keys and
+  the consumer extra keys together. This is the supported full chain for a
+  consumer selector: run `effigy secrets:generate-dev{args}` (forwarding the
+  selector's own arguments) rather than forking the generator script.
 
 The hook stays one rhai step on purpose. `[manifest] extend = ["secrets"]`
 merges a consumer's `generate` table with the bundle's by key, not by executor
@@ -29,7 +39,10 @@ leave two executors beside a consumer's `rhai` and fail. Keep the default
 - It runs after the bundle keys are stored, so it can read them with
   `secrets::has` and `secrets::get`.
 - It should check `secrets::has` before writing, as the bundle generator does,
-  so re-running the hook keeps existing values.
+  so re-running the hook keeps existing values. It should also honour
+  `--force` in its own `args` by rotating its keys, so a forced rotation
+  reaches the consumer keys: the bundle forwards its arguments, it cannot
+  rotate for the consumer.
 - A missing script fails the hook. The bundle keys stored before the failing
   step remain in the vault. Fix the path, set any missing extra keys with
   `effigy secrets set <name>`, and remove the local vault only when nothing else
@@ -49,8 +62,21 @@ drops the override and sets `secrets.generate_extra` instead.
 
 `effigy proof:secrets-generate` runs `scripts/secrets_generate_test.py` against
 throwaway fixtures: the default chain, the extra generator, the required-task
-path, a consumer override and a missing extra script. It uses a throwaway
-passphrase and starts no container.
+path, a consumer override, a missing extra script, the lone-half refusals and
+forced rotations (each rotated JWT pair is proved matched by comparing the
+public key carried in the private blob), argument delivery to the extra
+script, and the `secrets:generate-dev` full chain with and without `--force`.
+It uses a throwaway passphrase and starts no container.
+
+## JWT pair rule
+
+The `auth_jwt_private_key` and `auth_jwt_public_key` halves always come from
+one `random::jwt_env_keys()` call: on `--force`, or when both are missing.
+When both exist and `--force` is absent, neither is touched. When exactly one
+half exists and `--force` is absent, the script throws before any write
+(naming the missing half and pointing at `--force`), because generating the
+other half alone would leave a mismatched pair. Either lone half with
+`--force` rotates both halves to a fresh matched pair.
 
 ## Effigy request: per-container secret target scoping
 

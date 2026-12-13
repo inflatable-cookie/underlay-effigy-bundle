@@ -361,7 +361,23 @@ generate_extra = "scripts/generate-app-secrets.rhai"
 
 The script runs after the bundle keys are stored. It adds its own keys with
 `secrets::set_many` and declares them under `[secrets.keys]` with the `rhai`
-target.
+target. It should keep existing keys on a plain run and rotate them when its
+`args` contain `--force`, the way the bundle generator does.
+
+The full chain is also available on demand as a task, which is the only way
+to pass flags to the generator (`effigy secrets init` takes none, and a
+`secrets = "required"` task never forwards its own arguments to the hook):
+
+```sh
+effigy secrets:generate-dev           # refill missing bundle and extra keys
+effigy secrets:generate-dev --force  # rotate everything, bundle and extra keys
+```
+
+The task runs the same script as the hook and forwards its arguments to
+`secrets:generate-extra`, so `--force` rotates the consumer extra keys too.
+The JWT halves always rotate together from one generation, so they stay a
+matched pair: if a vault holds exactly one half, the chain refuses and tells
+you to restore the matching half or rerun with `--force` to rotate both.
 
 **An override makes `generate_extra` inert.** Setting `[secrets.vault].generate`
 to your own hook still works, but it replaces the bundle generator, so nothing

@@ -180,6 +180,19 @@ description = "Run the consumer's extra dev secret generator when secrets.genera
 {% if inputs.secrets.generate_extra %}run = [{ rhai = "{{ inputs.secrets.generate_extra }}" }]{% else %}run = "true"{% endif %}
 run_in = "host"
 
+# Full dev-secret chain on demand: the same script as the `[secrets.vault].generate`
+# hook, as a task, so a consumer can refill missing keys and rotate with
+# `--force`. Task arguments reach the script as `args`, and the script forwards
+# them to `secrets:generate-extra`, so `effigy secrets:generate-dev --force`
+# rotates the bundle keys and the consumer extra keys together. `effigy secrets
+# init` (and a `secrets = "required"` task on a missing vault) runs the hook
+# with no arguments for the initial fill; use this task for `--force`.
+[tasks."secrets:generate-dev"]
+group = "Maintenance"
+description = "Generate the bundle dev secrets, then the consumer extra generator (pass --force to rotate)"
+run = [{ rhai = "{{ bundle.root }}/scripts/generate-dev-secrets.rhai" }]
+run_in = "host"
+
 {% if inputs.workspace.js_root %}
 # One frozen root install for the whole JavaScript workspace. Consumers on the
 # `apps/*` / `packages/*` contract own a single root `package.json` + `bun.lock`,
