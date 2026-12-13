@@ -212,7 +212,8 @@ redirects.
 `--headless` follows the same run as text and stops the stack when it ends,
 `--detach` starts it in the background and returns while the stack keeps running
 (a start that fails stops what it started), `status` and `logs` read the run, and
-`stop` stops the run and then the profile. Quitting or stopping the managed run
+`stop` stops the run and then leaves exactly one owner to tear the profile
+down. Quitting or stopping the managed run
 alone leaves the containers and host listeners up, which is why `dev:hybrid:down`
 and `dev:down` stop the run first. With no terminal and none of those, the
 session refuses with exit 2 before starting or stopping anything, naming
@@ -224,6 +225,26 @@ fix. `dev:hybrid:release` takes the same arguments. When the start fails, a
 explicit stop follows), a `--detach` run ends promptly instead of idling, and
 the interactive TUI keeps showing the failure until the operator quits; a
 successful start still exits 0 when stopped.
+
+Exactly one teardown owner tears the profile down per checkout, environment
+and run. An attached wrapper (`--headless` or the interactive TUI) records
+ownership — wrapper PID, its start fingerprint and a run token — under
+`.effigy/runtime/profile-session/teardown-<container>.json` before the run
+starts, and on its exit, including signals and failed starts, runs
+`container <profile> down` exactly once and records the result beside it. An
+explicit stop (`dev:down`, `dev:hybrid:down`, `stop`) with a live attached
+wrapper requests the managed stop, then joins that cleanup and propagates
+the recorded result; it never issues a second `down` to race the wrapper for
+Effigy's environment gate. With no live wrapper — a `--detach` run, which
+records no owner, or a wrapper that is absent or dead — the explicit stop
+owns the cleanup and runs `down` once. A record whose PID is dead, whose
+start fingerprint no longer matches (a reused PID), or whose token a
+replacement run has overwritten is not a live owner, so the stop takes over
+instead of joining a stranger; a live replacement is neither joined nor torn
+down. There is no retry around `down`: a real teardown failure surfaces as a
+non-zero exit from whichever caller owns it, and a failed headless start
+still exits with its recorded failure code, from the wrapper and from a stop
+that joined it.
 
 `dev:hybrid:session` is the interactive form: a managed TUI with a
 `services` tab that runs `dev:hybrid` and shows the effective hosts, and one
@@ -491,7 +512,10 @@ The bundle keeps `proof:dev-profiles:public-origin` (helper security, opt-out,
 hook chaining and request/body preservation tests with bounded runner
 lifetime) and `test:profiles` (profile environment mapping, the native
 `HOST`/`PORT` exec seam through a fake nested selector, and release-server
-units, the `dev` flag handling and the fresh-test-storage cycle). `proof:bootstrap-sources` renders all three profiles and asserts the
+units, the `dev` flag handling, the one-teardown-owner lifecycle (both
+arrival orders behind a held `down`, detached ownership, owner loss, stale
+records and teardown-failure propagation) and the fresh-test-storage cycle).
+`proof:bootstrap-sources` renders all three profiles and asserts the
 API host process is the unchanged nested selector with its owning task,
 secrets, environment and declared readiness/route, and no second Python
 process or startup timer. The private-Effigy qualification harness

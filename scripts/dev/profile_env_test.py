@@ -3,8 +3,12 @@
 
 from __future__ import annotations
 
+import os
+import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -403,6 +407,7 @@ class DevSessionTest(unittest.TestCase):
             mock.patch.object(profile_env.sys.stdin, "isatty", return_value=True),
             mock.patch.object(profile_env.sys.stdout, "isatty", return_value=True),
             mock.patch.object(profile_env.signal, "signal"),
+            mock.patch.object(profile_env, "process_start_token", return_value="test-start"),
         ):
             self.addCleanup(patcher.stop)
             patcher.start()
@@ -519,6 +524,7 @@ class DevFlagsTest(unittest.TestCase):
             mock.patch.object(profile_env.sys.stdout, "isatty", return_value=interactive),
             mock.patch.object(profile_env.signal, "signal"),
             mock.patch.dict(profile_env.os.environ, {"EFFIGY_MANAGED_HEADLESS": ""}),
+            mock.patch.object(profile_env, "process_start_token", return_value="test-start"),
         ):
             self.addCleanup(patcher.stop)
             patcher.start()
@@ -644,20 +650,14 @@ class DevFlagsTest(unittest.TestCase):
             self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
         self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
 
-    def test_stop_retries_a_down_that_races_the_runs_own_teardown(self) -> None:
+    def test_stop_runs_down_once_and_surfaces_its_failure(self) -> None:
+        # No blanket retry: the owning stop runs `down` exactly once, and a
+        # failed teardown (for example a gate timeout) is its exit code.
         self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(1), completed(0)]) as run, \
-             mock.patch.object(profile_env.time, "sleep") as sleep:
-            self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 0)
-        self.assertEqual(run.call_count, 3)
-        sleep.assert_called_once_with(profile_env.DOWN_RETRY_SECS)
-
-    def test_stop_gives_up_when_the_profile_never_comes_down(self) -> None:
-        self.patch_terminal(False)
-        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed()] + [completed(1)] * profile_env.DOWN_ATTEMPTS) as run, \
-             mock.patch.object(profile_env.time, "sleep"):
+        with mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(1, err="gate")]) as run:
             self.assertEqual(profile_env.stop_stack(Path("/repo"), "hybrid", "dev:hybrid:tui"), 1)
-        self.assertEqual(run.call_count, 1 + profile_env.DOWN_ATTEMPTS)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
 
     def test_status_and_logs_pass_through_to_the_run(self) -> None:
         self.patch_terminal(False)
@@ -703,6 +703,7 @@ class VaultUnlockTest(unittest.TestCase):
             mock.patch.object(profile_env.sys.stdin, "isatty", return_value=True),
             mock.patch.object(profile_env.sys.stdout, "isatty", return_value=True),
             mock.patch.object(profile_env.signal, "signal"),
+            mock.patch.object(profile_env, "process_start_token", return_value="test-start"),
         ):
             self.addCleanup(patcher.stop)
             patcher.start()
@@ -1046,6 +1047,346 @@ class FollowLogTest(unittest.TestCase):
             text = self._drive_follow(repo, "api", [truncate_and_regrow])
             self.assertNotIn(profile_env.LOG_RESTART_MARKER, text)
             self.assertEqual(text, regrown[16:].decode())
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def _sleeping_pid(test: unittest.TestCase) -> subprocess.Popen:
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def stop(proc: subprocess.Popen = proc) -> None:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    test.addCleanup(stop)
+    return proc
+
+
+class TeardownOwnerRecordTest(unittest.TestCase):
+    def test_owner_and_result_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            self.assertIsNone(profile_env.read_teardown_owner(root, "hybrid"))
+            self.assertTrue(profile_env.write_teardown_owner(root, "hybrid", 4242, "tok-a", "start-a", "running"))
+            self.assertEqual(
+                profile_env.read_teardown_owner(root, "hybrid"),
+                {"pid": 4242, "token": "tok-a", "pid_start": "start-a", "state": "running"},
+            )
+            self.assertIsNone(profile_env.read_teardown_result(root, "hybrid", "tok-a"))
+            self.assertTrue(profile_env.write_teardown_result(root, "hybrid", "tok-a", 5))
+            self.assertEqual(profile_env.read_teardown_result(root, "hybrid", "tok-a"), 5)
+            self.assertIsNone(profile_env.read_teardown_result(root, "hybrid", "tok-b"))
+            profile_env.clear_teardown_owner_if_token(root, "hybrid", "tok-b")
+            self.assertIsNotNone(profile_env.read_teardown_owner(root, "hybrid"))
+            profile_env.clear_teardown_owner_if_token(root, "hybrid", "tok-a")
+            self.assertIsNone(profile_env.read_teardown_owner(root, "hybrid"))
+
+    def test_malformed_owner_reads_as_no_owner(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            path = profile_env.teardown_owner_path(root, "hybrid")
+            path.parent.mkdir(parents=True)
+            for body in ("not json", "{}", '{"pid": "x", "token": "t", "state": "running"}',
+                         '{"pid": 1, "token": "t", "state": "done"}'):
+                path.write_text(body)
+                self.assertIsNone(profile_env.read_teardown_owner(root, "hybrid"), body)
+
+    def test_dead_pid_is_not_a_live_owner(self) -> None:
+        owner = {"pid": _dead_pid(), "token": "t", "pid_start": "anything", "state": "running"}
+        with mock.patch.object(profile_env, "process_start_token", return_value="anything"):
+            self.assertFalse(profile_env._owner_is_live(owner))
+
+    def test_reused_pid_is_not_a_live_owner(self) -> None:
+        pid = _sleeping_pid(self).pid
+        owner = {"pid": pid, "token": "t", "pid_start": "old-process-start", "state": "running"}
+        with mock.patch.object(profile_env, "process_start_token", return_value="new-process-start"):
+            self.assertFalse(profile_env._owner_is_live(owner))
+        with mock.patch.object(profile_env, "process_start_token", return_value="old-process-start"):
+            self.assertTrue(profile_env._owner_is_live(owner))
+
+    def test_clear_ownership_forgets_owner_and_result(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.write_teardown_owner(root, "hybrid", 4242, "tok", None, "running")
+            profile_env.write_teardown_result(root, "hybrid", "tok", 0)
+            profile_env.clear_teardown_ownership(root, "hybrid")
+            self.assertIsNone(profile_env.read_teardown_owner(root, "hybrid"))
+            self.assertIsNone(profile_env.read_teardown_result(root, "hybrid", "tok"))
+
+
+class TeardownStopOwnershipTest(unittest.TestCase):
+    """Explicit stop joins a live wrapper, or takes over when there is none."""
+
+    def test_dead_owner_stop_takes_over_and_runs_down_once(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.write_teardown_owner(root, "hybrid", _dead_pid(), "tok-dead", "start", "running")
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed()]) as run:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+            self.assertEqual(profile_env.read_teardown_result(root, "hybrid", "tok-dead"), 0)
+
+    def test_reused_pid_owner_stop_takes_over(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.write_teardown_owner(root, "hybrid", _sleeping_pid(self).pid, "tok-reused", "old-start", "running")
+            with mock.patch.object(profile_env, "process_start_token", return_value="new-start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=[completed(), completed(7)]) as run:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 7)
+            self.assertEqual(run.call_count, 2)
+
+    def test_replacement_run_is_neither_joined_nor_torn_down(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            pid = _sleeping_pid(self).pid
+            profile_env.write_teardown_owner(root, "hybrid", pid, "tok-old", "start", "running")
+
+            def managed_stop(*_args, **_kwargs):
+                profile_env.write_teardown_owner(root, "hybrid", pid, "tok-new", "start", "running")
+                return completed()
+
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=managed_stop) as run:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
+            run.assert_called_once()  # the managed stop only; no second `down`
+
+    def test_owner_dying_during_join_stop_takes_over(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            sleeper = _sleeping_pid(self)
+            pid = sleeper.pid
+            profile_env.write_teardown_owner(root, "hybrid", pid, "tok-lost", "start", "running")
+
+            seen: list = []
+
+            def fake_run(*args, **_kwargs):
+                seen.append(args)
+                if len(seen) == 1:
+                    sleeper.kill()
+                    sleeper.wait()
+                return completed()
+
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env.subprocess, "run", side_effect=fake_run) as run:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 0)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[-1].args[0][-3:], ["container", "hybrid", "down"])
+
+    def test_live_owner_that_never_finishes_surfaces_without_a_second_down(self) -> None:
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            profile_env.write_teardown_owner(root, "hybrid", _sleeping_pid(self).pid, "tok-stuck", "start", "teardown")
+            with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
+                 mock.patch.object(profile_env, "OWNER_JOIN_TIMEOUT_SECS", 0.15), \
+                 mock.patch.object(profile_env, "OWNER_POLL_SECS", 0.02), \
+                 mock.patch.object(profile_env.subprocess, "run", return_value=completed()) as run:
+                self.assertEqual(profile_env.stop_stack(root, "hybrid", "dev:hybrid:tui"), 1)
+            run.assert_called_once()
+
+
+class TeardownFixtureTest(unittest.TestCase):
+    """Real wrapper and stop processes against a fake `effigy` on PATH.
+
+    The fake records every call, holds `down` open behind a barrier file
+    when asked, and ends its TUI run when a stop is requested -- the same
+    shapes the real binary presents to `profile_env.py`.
+    """
+
+    FAKE_EFFIGY = '''#!__PYTHON__
+import json, os, sys, time
+from pathlib import Path
+CONTROL = Path(__CONTROL__)
+MODE = json.loads((CONTROL / "mode.json").read_text())
+def record(args):
+    with open(CONTROL / "calls.log", "a", encoding="utf-8") as handle:
+        handle.write(" ".join(args) + "\\n")
+args = sys.argv[1:]
+if args[:1] == ["--repo"]:
+    args = args[2:]
+record(args)
+if len(args) >= 2 and args[0] == "container" and args[-1] == "down":
+    if MODE.get("down_barrier"):
+        deadline = time.monotonic() + 60
+        while not (CONTROL / "release-down").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+    code = MODE.get("down_exit", 0)
+    if code:
+        print("down failed: gate timeout", file=sys.stderr, flush=True)
+    sys.exit(code)
+if args and args[-1] == "stop":
+    (CONTROL / "stop-requested").write_text("1")
+    sys.exit(0)
+if "--detach" in args:
+    (CONTROL / "detached").write_text("1")
+    sys.exit(MODE.get("detach_exit", 0))
+(CONTROL / "tui-ready").write_text(str(os.getpid()))
+if MODE.get("fail_start"):
+    marker = Path(os.environ["EFFIGY_PROFILE_REPO"]) / ".effigy" / "runtime" / "profile-session" / "hybrid.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"code": MODE.get("fail_code", 3)}))
+    sys.exit(MODE.get("tui_exit", 0))
+while not (CONTROL / "stop-requested").exists() and not (CONTROL / "quit").exists():
+    time.sleep(0.02)
+sys.exit(MODE.get("tui_exit", 0))
+'''
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.repo = root / "repo"
+        self.repo.mkdir()
+        self.control = root / "control"
+        self.control.mkdir()
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        fake = bin_dir / "effigy"
+        fake.write_text(
+            self.FAKE_EFFIGY.replace("__PYTHON__", sys.executable).replace(
+                "__CONTROL__", repr(str(self.control))
+            ),
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        self.env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "EFFIGY_PROFILE_REPO": str(self.repo),
+            "EFFIGY_MANAGED_HEADLESS": "",
+        }
+        self.procs: list[subprocess.Popen] = []
+        self.addCleanup(self._stop_leftovers)
+
+    def _stop_leftovers(self) -> None:
+        (self.control / "stop-requested").write_text("1")
+        (self.control / "release-down").write_text("1")
+        ready = self.control / "tui-ready"
+        if ready.exists():
+            try:
+                os.kill(int(ready.read_text().strip()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        for proc in self.procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
+    def set_mode(self, **mode: object) -> None:
+        import json
+        (self.control / "mode.json").write_text(json.dumps(mode), encoding="utf-8")
+
+    def start_dev(self, *extra: str, name: str = "wrapper") -> subprocess.Popen:
+        out = open(self.control / f"{name}.out", "wb")
+        self.addCleanup(out.close)
+        script = str(Path(__file__).with_name("profile_env.py"))
+        proc = subprocess.Popen(
+            [sys.executable, script, "dev", "hybrid", "--tui", "dev:hybrid:tui", *extra],
+            env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+        )
+        self.procs.append(proc)
+        return proc
+
+    def wait_for(self, predicate, proc: subprocess.Popen | None = None, timeout: float = 20) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            if proc is not None and proc.poll() is not None:
+                self.fail(f"process exited {proc.returncode} early:\n{self.output(proc)}")
+            time.sleep(0.02)
+        self.fail("timed out waiting for fixture condition")
+
+    def output(self, proc: subprocess.Popen) -> str:
+        for path in self.control.glob("*.out"):
+            text = path.read_text(errors="replace")
+            if text:
+                return text
+        return ""
+
+    def calls(self) -> list[str]:
+        log = self.control / "calls.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+    def down_count(self) -> int:
+        return sum(1 for line in self.calls() if line == "container hybrid down")
+
+    def wait_exit(self, proc: subprocess.Popen, timeout: float = 20) -> int:
+        return proc.wait(timeout=timeout)
+
+    def test_explicit_stop_first_joins_the_wrapper_teardown(self) -> None:
+        self.set_mode(down_barrier=True)
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), wrapper)
+        stopper = self.start_dev("stop", name="stopper")
+        self.wait_for(lambda: self.down_count() >= 1, stopper)
+        self.assertIsNone(stopper.poll(), "stopper must join, not finish or tear down itself")
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(wrapper), 0)
+        self.assertEqual(self.wait_exit(stopper), 0)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_wrapper_exit_first_explicit_stop_joins_the_teardown(self) -> None:
+        self.set_mode(down_barrier=True)
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), wrapper)
+        (self.control / "quit").write_text("1")
+        self.wait_for(lambda: self.down_count() >= 1, wrapper)
+        stopper = self.start_dev("stop", name="stopper")
+        self.wait_for(lambda: (self.control / "stop-requested").exists(), stopper)
+        time.sleep(0.3)
+        self.assertIsNone(stopper.poll(), "stopper must join the open teardown")
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(wrapper), 0)
+        self.assertEqual(self.wait_exit(stopper), 0)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_detached_explicit_stop_owns_the_teardown(self) -> None:
+        self.set_mode()
+        detached = self.start_dev("--detach", name="detach")
+        self.assertEqual(self.wait_exit(detached), 0)
+        self.assertEqual(self.down_count(), 0)
+        self.assertIsNone(profile_env.read_teardown_owner(self.repo, "hybrid"))
+        stopper = self.start_dev("stop", name="stopper")
+        self.assertEqual(self.wait_exit(stopper), 0)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_failed_start_wrapper_owns_teardown_and_keeps_the_marker(self) -> None:
+        self.set_mode(fail_start=True, fail_code=3, down_barrier=True)
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: self.down_count() >= 1, wrapper)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(wrapper), 3)
+        self.assertEqual(self.down_count(), 1)
+        self.assertEqual(profile_env.startup_failure(self.repo, "hybrid"), 3)
+
+    def test_wrapper_death_explicit_stop_takes_over(self) -> None:
+        self.set_mode()
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), wrapper)
+        wrapper.kill()
+        wrapper.wait(timeout=10)
+        stopper = self.start_dev("stop", name="stopper")
+        self.assertEqual(self.wait_exit(stopper), 0)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_teardown_failure_surfaces_from_wrapper_and_joining_stop(self) -> None:
+        self.set_mode(down_barrier=True, down_exit=5)
+        wrapper = self.start_dev("--headless")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), wrapper)
+        stopper = self.start_dev("stop", name="stopper")
+        self.wait_for(lambda: self.down_count() >= 1, stopper)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(wrapper), 5)
+        self.assertEqual(self.wait_exit(stopper), 5)
+        self.assertEqual(self.down_count(), 1)
+        self.assertIn("down failed", (self.control / "wrapper.out").read_text(errors="replace"))
 
 
 if __name__ == "__main__":
