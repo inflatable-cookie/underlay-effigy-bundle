@@ -241,18 +241,26 @@ absent or dead — the explicit stop owns the cleanup and runs `down` once.
 Concurrent stops elect exactly one takeover owner with an atomic claim; the
 others join its recorded result, and takeover wins are preserved under the
 run token so a late-starting stop finds the outcome instead of tearing down
-again. A record whose PID is dead, whose start fingerprint no longer matches
+again — an elected winner rechecks that result under its claim before
+starting, so a first stop that finished in between is propagated, never
+repeated. A record whose PID is dead, whose start fingerprint no longer matches
 (a reused PID, or none recorded), or whose token a replacement run has
 overwritten is not a live owner, so the stop takes over instead of joining a
-stranger; a live replacement is neither joined nor torn down, whenever it
-appears, and an older wrapper exiting after a replacement likewise leaves
-the record and the replacement's stack alone. A wrapper killed while its
-`down` child is still running leaves that child recorded in the owner
-record; a takeover settles the in-flight child before running its own
-`down`, sequentially, never concurrently. Ownership, claim and result
-records are verified as written: a caller that cannot record or publish
-them refuses to start or to tear down uncoordinated, and surfaces the
-failure instead. There is no retry around `down`: a real teardown failure
+stranger; a replacement token (attached or detached) appearing at any point
+is neither joined nor torn down, and an older wrapper exiting after a
+replacement likewise leaves the record and the replacement's stack alone.
+Record claims and teardown transitions are single locked, verified
+sections, so a replacement cannot slip between a check and its write.
+`down` itself runs in a short-lived child shim (`_down_child`) that
+publishes the `down` exit code under the run token: a wrapper or takeover
+winner killed mid-teardown still leaves its outcome recorded, and a
+successor settles the in-flight shim — by its recorded PID, or by observing
+the matching process when the PID record was lost — then propagates that
+outcome instead of discarding it behind a second `down`. Ownership, claim
+and result records are verified as written: a caller that cannot record or
+publish them refuses to start or to tear down uncoordinated, and a failed
+publication stays marked on the owner or claim record so joining callers
+surface the failure instead of electing a silent second teardown. There is no retry around `down`: a real teardown failure
 surfaces as a non-zero exit from whichever caller owns it, and a failed
 headless start still exits with its recorded failure code, from the wrapper
 and from a stop that joined it.
@@ -525,9 +533,11 @@ lifetime) and `test:profiles` (profile environment mapping, the native
 `HOST`/`PORT` exec seam through a fake nested selector, and release-server
 units, the `dev` flag handling, the one-teardown-owner lifecycle (both
 arrival orders behind a held `down`, detached ownership, concurrent-stop
-election, owner loss including a wrapper killed mid-`down` and settled
-before takeover, replacement runs, stale records, unverifiable records and
-teardown-failure propagation) and the fresh-test-storage cycle).
+election, owner loss including a wrapper killed mid-`down` whose published
+outcome a takeover propagates without a second `down`, replacement runs
+(attached and detached), stale records, unverifiable records, publication
+failure seen by joiners and teardown-failure propagation) and the
+fresh-test-storage cycle).
 `proof:bootstrap-sources` renders all three profiles and asserts the
 API host process is the unchanged nested selector with its owning task,
 secrets, environment and declared readiness/route, and no second Python
