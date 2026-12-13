@@ -301,10 +301,11 @@ def container_environment(database: str, bucket: str, s3_public_url: str) -> dic
     so the modes do not drift. The S3 credentials mirror hybrid's: the
     profile store's catalog credentials (`minioadmin`), which the vault
     generator also stores for these keys, and no instance-metadata lookup
-    on a miss. The S3 public URL stays the declared gateway name (the
-    apps' container-mode default): a known linked-worktree limit for
-    browser-facing presigned URLs, waiting on effigy#1340 to make
-    `container hosts --json` resolvable inside the guest. Browser-facing
+    on a miss. The S3 public URL is the declared gateway name, the baseline
+    that `guest-oxide.sh` starts from: inside the guest it swaps in the
+    checkout's effective origin read from `container hosts --json`
+    (effigy#1340), so a linked worktree's presigned URLs use the scoped
+    name, and keeps this value when that map is unreadable. Browser-facing
     origins are not part of this set.
     """
     return {

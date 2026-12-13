@@ -338,20 +338,16 @@ that config. This is the same variable set and credentials hybrid's
 `app_environment` supplies, addressed by service name instead of
 published loopback port, including its S3 credentials (`minioadmin` and
 metadata lookup disabled, the same values the vault generator stores).
-The S3 public URL stays the declared gateway name, matching the apps'
-container-mode default; browser-facing origins are not part of this set
-and are unchanged. Known limit: in a linked worktree, browser-facing
-presigned and public object URLs therefore keep the declared
-`s3.<host>` name instead of the scoped effective name. This is no
-regression from the apps' previous container-mode fallback. Supplying
-the effective origin needs a supported guest interface: Effigy exports
-effective public URLs only to host-process dependents, the guest
-`container hosts` command cannot read the masked host state, and the
-guest-readable workspace context is Effigy's private wire schema, which
-the bundle must not parse. Effigy#1340 makes the read-only
-`effigy container [<name>] hosts --json` resolve inside the guest; once
-it ships, the guest wrapper can take the effective S3 origin from that
-supported command. Session-level task env does
+The S3 public URL is the declared gateway name in this rendered set, the
+baseline the guest wrapper starts from. `scripts/dev/guest-oxide.sh` replaces
+it inside the guest with the checkout's effective origin, read from the
+read-only `effigy container [<name>] hosts --json` (Effigy#1340, which
+resolves inside the guest and reads the masked host state for inspection
+only). A linked worktree's browser-facing presigned and public object URLs
+therefore use the scoped name. Effigy exports effective public URLs only to
+host-process dependents otherwise, and the guest-readable workspace context is
+Effigy's private wire schema, which the bundle does not parse. An Effigy
+without the command keeps the declared name and logs a warning. Session-level task env does
 not reach the panes (Effigy folds env into the rendered pane tasks, not
 the session), which is why the env sits on the guest tasks. A consumer
 session override that replaces the API/jobs panes with its own tasks
@@ -453,14 +449,17 @@ secrets do not reach composed child tasks.
   `EFFIGY_PROFILE_S3_PUBLIC_URL`. Until an app maps those onto its own
   settings, its S3 client cannot reach the profile store from the host
   (Reference logs a non-fatal bucket reconcile warning).
-- Container mode's S3 public URL is the declared gateway name: in a linked
-  worktree, browser-facing presigned and public object URLs keep using
-  `s3.<host>` rather than the scoped effective name (server-side calls use
-  `http://silo:9000` and are unaffected). The apps' previous container-mode
-  fallback was the same declared name, so this is a known limit, not a
-  regression. It waits on effigy#1340 (guest-resolvable
-  `effigy container hosts --json`); the bundle does not parse Effigy's
-  private workspace-context schema to work around it.
+- Container mode's S3 public URL is the checkout's effective origin: in a
+  linked worktree, browser-facing presigned and public object URLs use the
+  scoped name, read from the guest's `effigy container hosts --json`.
+  Server-side calls use `http://silo:9000` and are unaffected. An Effigy that
+  predates effigy#1340 keeps the declared `s3.<host>` name and logs a warning.
+  The bundle does not parse Effigy's private workspace-context schema.
+- Container front and admin dev servers accept the checkout's scoped app
+  hostnames through Vite's `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`. Vite
+  reads that variable; it is not an Effigy or bundle contract, so a Vite
+  that stops reading it brings back the 403 for scoped names. Underlay
+  Reference's Vite 8.2.2 reads it.
 - Reference's config discovery looks only in `./config` and `../config`, so
   its monorepo API falls back to code defaults in both container and hybrid
   mode; the supplied environment covers the runtime-critical values.

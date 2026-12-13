@@ -393,6 +393,22 @@ run = "cd {repo} && bun install --frozen-lockfile"
                 self.assertEqual(tasks[f"workspace:{pane}:prepare"]["run_in"], "either")
         self.plan_session(fx)
 
+    def test_container_dev_panes_pass_the_declared_app_hosts_to_the_guest_wrapper(self) -> None:
+        # Vite's allowedHosts in the consumer config names the declared hosts; the
+        # wrapper adds this checkout's scoped names from the guest host map. The
+        # panes keep their consumer selector and their setup slot.
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        for pane, selector in (("front", "cream/dev"), ("admin", "dairy/dev")):
+            entry = next(entry for entry in tasks["dev:container"]["concurrent"] if entry.get("name") == pane)
+            self.assertNotIn("task", entry, pane)
+            self.assertIn("/scripts/dev/guest-ui-dev.sh", entry["run"], pane)
+            self.assertIn(f'"{selector}"', entry["run"], pane)
+            self.assertIn('"api.acowtancy.test" "acowtancy.test" "admin.acowtancy.test"', entry["run"], pane)
+            self.assertEqual(entry["setup"], [{"task": f"workspace:{pane}:prepare"}])
+        self.plan_session(fx)
+
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the
     # rendered command keeps profile_env.py, the owning task, secrets and the
