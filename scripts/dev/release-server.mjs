@@ -287,18 +287,23 @@ async function main() {
 
   const host = managed ? context.host : options.host || "0.0.0.0";
   const port = managed ? context.port : Number(options.port);
-  await new Promise((listening, reject) => server.once("error", reject).listen(port, host, listening));
-  const address = server.address();
-  if (managed) {
-    if (!address || typeof address === "string" || address.address !== host) {
+  async function listen() {
+    await new Promise((listening, reject) => server.once("error", reject).listen(port, host, listening));
+    const address = server.address();
+    if (managed && (!address || typeof address === "string" || address.address !== host)) {
       throw new Error("release server did not bind the requested IPv4 loopback socket");
     }
+    log(`listening on ${address.address}:${address.port}`);
   }
-  log(`listening on ${address.address}:${address.port}; building ${cwd}`);
+  if (!managed) await listen();
+  log(`building ${cwd}`);
 
+  let firstBuildReady;
+  const ready = new Promise((done) => { firstBuildReady = () => done(true); });
   const stopWatching = watchAdapterOutput(builtKind, async () => {
     if (builtKind === "node") await nodeApp.restart();
     kind = builtKind;
+    firstBuildReady();
     log(`serving ${builtKind} build`);
   });
   const watcher = watchBuild(cwd, !managed);
@@ -306,8 +311,14 @@ async function main() {
     watcher.once("error", reject);
     watcher.once("exit", (code, signal) => reject(new Error(`Vite exited (${signal || code})`)));
   });
+  const stopping = untilSignal();
   try {
-    await Promise.race([untilSignal(), exited]);
+    // Effigy treats an HTTP status mismatch as terminal. Open the managed
+    // socket only after the first production output can serve requests.
+    if (managed && await Promise.race([ready, stopping.then(() => false), exited])) {
+      await listen();
+    }
+    await Promise.race([stopping, exited]);
   } finally {
     stopWatching();
     // A watcher interrupted mid-build may take time to settle.
@@ -320,8 +331,10 @@ async function main() {
       clearTimeout(deadline);
     }
     await nodeApp.stop();
-    server.closeAllConnections?.();
-    await new Promise((closed) => server.close(closed));
+    if (server.listening) {
+      server.closeAllConnections?.();
+      await new Promise((closed) => server.close(closed));
+    }
   }
   process.exit(0);
 }
