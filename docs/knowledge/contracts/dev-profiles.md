@@ -250,7 +250,10 @@ stranger; a replacement token (attached or detached) appearing at any point
 is neither joined nor torn down, and an older wrapper exiting after a
 replacement likewise leaves the record and the replacement's stack alone.
 Record claims and teardown transitions are single locked, verified
-sections, so a replacement cannot slip between a check and its write.
+sections, so a replacement cannot slip between a check and its write. A
+new run's claim also waits for an already-started teardown to settle
+before it lands, so a replacement never starts while the old `down` is
+still acting on the same environment.
 `down` itself runs in a short-lived child shim (`_down_child`) that
 publishes the `down` exit code under the run token: a wrapper or takeover
 winner killed mid-teardown still leaves its outcome recorded, and a

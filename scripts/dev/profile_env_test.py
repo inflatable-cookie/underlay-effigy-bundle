@@ -1175,6 +1175,38 @@ class TeardownOwnerRecordTest(unittest.TestCase):
             token, _pid_start = outcome[0]
             self.assertEqual(profile_env.read_teardown_owner(root, "hybrid")["token"], token)
 
+    def test_detached_claim_waits_for_the_inflight_teardown(self) -> None:
+        import threading
+        with tempfile.TemporaryDirectory() as repo:
+            root = Path(repo)
+            sleeper = _sleeping_pid(self)
+            profile_env.write_teardown_owner(
+                root, "hybrid", _dead_pid(), "tok-old", "start", "teardown",
+                down_pid=sleeper.pid, down_pid_start=None, down_started=True,
+            )
+            outcome: list = []
+
+            def record_detached() -> None:
+                try:
+                    outcome.append(profile_env.record_detached_run(root, "hybrid"))
+                except Exception as error:  # noqa: BLE001 - asserted below
+                    outcome.append(error)
+
+            thread = threading.Thread(target=record_detached)
+            thread.start()
+            thread.join(timeout=0.5)
+            self.assertTrue(thread.is_alive(), "detached claim must wait for the in-flight teardown")
+            self.assertEqual(profile_env.read_teardown_owner(root, "hybrid")["token"], "tok-old")
+            sleeper.kill()
+            sleeper.wait()
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(len(outcome), 1)
+            self.assertNotIsInstance(outcome[0], Exception)
+            owner = profile_env.read_teardown_owner(root, "hybrid")
+            self.assertEqual(owner["state"], "detached")
+            self.assertNotEqual(owner["token"], "tok-old")
+
     def test_clear_ownership_forgets_owner_and_result(self) -> None:
         with tempfile.TemporaryDirectory() as repo:
             root = Path(repo)
@@ -1370,11 +1402,11 @@ class TeardownStopOwnershipTest(unittest.TestCase):
             profile_env.write_teardown_owner(root, "hybrid", _dead_pid(), "tok-run", "start", "running")
             real_elect = profile_env.elect_takeover
 
-            def elect_after_first_winner(_repo, _container, run_token):
+            def elect_after_first_winner(_repo, _container, run_token, **_kwargs):
                 # The first stop completes (and clears its claim) between
                 # this stop's result read and its election win.
                 self.assertTrue(profile_env.publish_teardown_result(_repo, _container, run_token, 7))
-                return real_elect(_repo, _container, run_token)
+                return real_elect(_repo, _container, run_token, **_kwargs)
 
             with mock.patch.object(profile_env, "process_start_token", return_value="start"), \
                  mock.patch.object(profile_env, "elect_takeover", side_effect=elect_after_first_winner), \
@@ -1684,6 +1716,48 @@ sys.exit(MODE.get("tui_exit", 0))
         (self.control / "release-down").write_text("1")
         self.assertEqual(self.wait_exit(first), 0)
         self.assertEqual(self.wait_exit(second), 0)
+        self.assertEqual(self.down_count(), 1)
+
+    def test_replacement_claim_waits_for_the_held_teardown(self) -> None:
+        self.set_mode(down_barrier=True)
+        first = self.start_dev("--headless", name="wrapper1")
+        self.wait_for(lambda: (self.control / "tui-ready").exists(), first)
+        self.wait_for(lambda: profile_env.read_teardown_owner(self.repo, "hybrid") is not None, first)
+        first_token = profile_env.read_teardown_owner(self.repo, "hybrid")["token"]
+        (self.control / "quit").write_text("1")
+        self.wait_for(lambda: self.down_count() >= 1, first)
+        second = self.start_dev("--headless", name="wrapper2")
+        time.sleep(0.5)
+        self.assertIsNone(second.poll())
+        self.assertEqual(
+            profile_env.read_teardown_owner(self.repo, "hybrid")["token"], first_token,
+            "replacement claim must not overwrite while the old teardown is in flight",
+        )
+        (self.control / "release-down").write_text("1")
+        self.wait_for(
+            lambda: (profile_env.read_teardown_owner(self.repo, "hybrid") or {}).get("token") not in (None, first_token),
+            second,
+        )
+        self.assertEqual(self.wait_exit(first), 0)
+        self.assertEqual(self.wait_exit(second), 0)
+        self.assertEqual(self.down_count(), 2)
+        calls = self.calls()
+        self.assertLess(calls.index("down-end"), len(calls) - 1 - calls[::-1].index("container hybrid down"))
+
+    def test_killed_elected_stop_shim_outcome_reaches_the_joiner(self) -> None:
+        self.set_mode(down_barrier=True, down_exit=5)
+        detached = self.start_dev("--detach", name="detach")
+        self.assertEqual(self.wait_exit(detached), 0)
+        winner = self.start_dev("stop", name="winner")
+        self.wait_for(lambda: self.down_count() >= 1, winner)
+        winner.kill()
+        winner.wait(timeout=10)
+        joiner = self.start_dev("stop", name="joiner")
+        time.sleep(0.5)
+        self.assertIsNone(joiner.poll(), "joiner must settle the dead winner's shim, not race it")
+        self.assertEqual(self.down_count(), 1)
+        (self.control / "release-down").write_text("1")
+        self.assertEqual(self.wait_exit(joiner), 5)
         self.assertEqual(self.down_count(), 1)
 
 

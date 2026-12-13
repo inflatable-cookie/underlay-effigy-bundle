@@ -808,6 +808,68 @@ def clear_teardown_owner_if_token(repo: Path, container: str, token: str) -> Non
             pass
 
 
+def _inflight_teardown(repo: Path, container: str):
+    """The in-flight teardown record (owner or takeover claim), or None."""
+    owner = read_teardown_owner(repo, container)
+    if owner is not None and owner["state"] == "teardown" and owner["down_started"] and not owner["publish_failed"]:
+        return (owner["token"], owner["down_pid"], owner["down_pid_start"], owner["down_started"])
+    claim = read_takeover_claim(repo, container)
+    if claim is not None and claim["down_started"] and not claim["publish_failed"]:
+        return (claim["token"], claim["down_pid"], claim["down_pid_start"], claim["down_started"])
+    return None
+
+
+def _claim_record(repo: Path, container: str, pid: int, pid_start: str | None,
+                  state: str, token: str) -> None:
+    """Write a new run's owner record after any in-flight teardown settles.
+
+    A replacement must never start while the old teardown is still acting
+    on the same environment: the check and the write are one locked
+    section, settling happens outside the lock, and the loop rechecks
+    under the lock before writing — so the claim lands only once the old
+    shim (recorded PID, else observable process) is gone.
+    """
+    deadline = time.monotonic() + OWNER_JOIN_TIMEOUT_SECS
+    settled: set[str] = set()
+    while True:
+        pending = None
+        with record_lock(repo, container):
+            inflight = _inflight_teardown(repo, container)
+            if inflight is not None:
+                itoken, ipid, istart, _istarted = inflight
+                complete = (
+                    itoken in settled
+                    and not _process_present(ipid, istart)
+                    and not _down_processes_present(repo, container, itoken)
+                )
+                if not complete:
+                    pending = inflight
+            if pending is None:
+                held = read_takeover_claim(repo, container)
+                if held is not None and (held["publish_failed"] or not _pid_matches(held["pid"], held["pid_start"])):
+                    _clear_takeover_claim_if_token(repo, container, held["token"])
+                clear_teardown_result(repo, container)
+                if not write_teardown_owner(repo, container, pid, token, pid_start, state):
+                    raise ProfileError(
+                        f"could not record the run for `{container}`; "
+                        "refusing to start an uncoordinated run"
+                    )
+                recorded = read_teardown_owner(repo, container)
+                if recorded is None or recorded["token"] != token:
+                    raise ProfileError(
+                        f"the run record for `{container}` did not verify; "
+                        "refusing to start an uncoordinated run"
+                    )
+                return
+        _settle_recorded_down(repo, container, pending[0], pending[1], pending[2], pending[3])
+        settled.add(pending[0])
+        if time.monotonic() >= deadline:
+            raise ProfileError(
+                f"timed out after {OWNER_JOIN_TIMEOUT_SECS:.0f}s waiting for the "
+                f"in-flight teardown of `{container}` to finish before starting a new run"
+            )
+
+
 def claim_teardown_ownership(repo: Path, container: str) -> tuple[str, str]:
     """Record this process as the one teardown owner for the coming run.
 
@@ -823,19 +885,7 @@ def claim_teardown_ownership(repo: Path, container: str) -> tuple[str, str]:
             "refusing to start an uncoordinated run"
         )
     token = uuid.uuid4().hex
-    with record_lock(repo, container):
-        clear_teardown_result(repo, container)
-        if not write_teardown_owner(repo, container, os.getpid(), token, pid_start, "running"):
-            raise ProfileError(
-                f"could not record teardown ownership for `{container}`; "
-                "refusing to start an uncoordinated run"
-            )
-        recorded = read_teardown_owner(repo, container)
-        if recorded is None or recorded["token"] != token:
-            raise ProfileError(
-                f"the teardown ownership record for `{container}` did not verify; "
-                "refusing to start an uncoordinated run"
-            )
+    _claim_record(repo, container, os.getpid(), pid_start, "running", token)
     return token, pid_start
 
 
@@ -848,19 +898,7 @@ def record_detached_run(repo: Path, container: str) -> str:
     Reliable or not at all, like the attached claim.
     """
     token = uuid.uuid4().hex
-    with record_lock(repo, container):
-        clear_teardown_result(repo, container)
-        if not write_teardown_owner(repo, container, 0, token, None, "detached"):
-            raise ProfileError(
-                f"could not record the detached run for `{container}`; "
-                "refusing to start an uncoordinated run"
-            )
-        recorded = read_teardown_owner(repo, container)
-        if recorded is None or recorded["token"] != token:
-            raise ProfileError(
-                f"the detached-run record for `{container}` did not verify; "
-                "refusing to start an uncoordinated run"
-            )
+    _claim_record(repo, container, 0, None, "detached", token)
     return token
 
 
@@ -937,6 +975,7 @@ def read_takeover_claim(repo: Path, container: str) -> dict | None:
         "down_pid_start": down_pid_start if isinstance(down_pid_start, str) and down_pid_start else None,
         "down_started": value.get("down_started") is True,
         "publish_failed": value.get("publish_failed") is True,
+        "include_failure": value.get("include_failure") is True,
     }
 
 
@@ -953,7 +992,8 @@ def _clear_takeover_claim_if_token(repo: Path, container: str, token: str) -> No
             pass
 
 
-def elect_takeover(repo: Path, container: str, run_token: str | None) -> dict | None:
+def elect_takeover(repo: Path, container: str, run_token: str | None,
+                   include_failure: bool = False) -> dict | None:
     """Atomically claim the takeover for this run, or None if already held.
 
     The claim file is created with O_EXCL, so exactly one concurrent stop
@@ -975,6 +1015,7 @@ def elect_takeover(repo: Path, container: str, run_token: str | None) -> dict | 
         "down_pid": None,
         "down_pid_start": None,
         "down_started": False,
+        "include_failure": include_failure,
     }
     path = takeover_claim_path(repo, container)
     try:
@@ -1024,6 +1065,11 @@ def join_takeover_claim(repo: Path, container: str, claim: dict) -> int | None:
                     result = read_teardown_result(repo, container, token)
                     if result is not None:
                         return result
+            for token in (current_claim["token"], current_claim["run_token"]):
+                if token:
+                    shim = read_teardown_result(repo, container, f"{token}#down")
+                    if shim is not None:
+                        return (startup_failure(repo, container) or shim) if current_claim.get("include_failure") else shim
             return None
         if current["token"] != current_claim["token"]:
             current_claim = current
@@ -1038,6 +1084,12 @@ def join_takeover_claim(repo: Path, container: str, claim: dict) -> int | None:
             settled = read_takeover_claim(repo, container)
             if settled is not None and settled["token"] == current["token"] and settled["publish_failed"]:
                 return 1
+            # The dead winner's shim published its own outcome under the
+            # claim token: propagate it (failure included) instead of
+            # re-electing and running a second `down` behind it.
+            shim = read_teardown_result(repo, container, f"{current['token']}#down")
+            if shim is not None:
+                return (startup_failure(repo, container) or shim) if current.get("include_failure") else shim
             return None
         if time.monotonic() >= deadline:
             raise ProfileError(
@@ -1300,7 +1352,7 @@ def _take_over_teardown(repo: Path, container: str, token: str | None,
     deadline = time.monotonic() + OWNER_JOIN_TIMEOUT_SECS
     while True:
         try:
-            claim = elect_takeover(repo, container, token)
+            claim = elect_takeover(repo, container, token, include_failure=include_failure)
         except ProfileError as error:
             print(f"[dev] {error}", file=sys.stderr, flush=True)
             return 1
