@@ -44,12 +44,24 @@ default = "{{ inputs.system_name }}"
 container = "{{ inputs.container_name }}"
 default_workspace = "{{ inputs.default_workspace }}"
 working_dir = "/workspace-root/{{ inputs.workspace_subdir }}"
-user = "dev"
-home = "/home/dev"
 mounts = []
 
 [systems.{{ inputs.system_name }}.workspaces.{{ inputs.default_workspace }}]
+user = "dev"
+home = "/home/dev"
 
+{% if inputs.profiles.enabled %}
+{% set hybrid_workspace = "hybrid-session" if inputs.default_workspace == "hybrid" else "hybrid" %}
+{% set release_workspace = "hybrid-release-session" if inputs.default_workspace == "hybrid-release" else "hybrid-release" %}
+[systems.{{ inputs.system_name }}.workspaces.{{ hybrid_workspace }}]
+container = "hybrid"
+working_dir = "/tmp"
+
+[systems.{{ inputs.system_name }}.workspaces.{{ release_workspace }}]
+container = "hybrid-release"
+working_dir = "/tmp"
+
+{% endif %}
 [containers]
 default = "{{ inputs.container_name }}"
 
@@ -554,10 +566,11 @@ description = "Follow logs from the hybrid profile"
 run = [{ task = "container hybrid logs --follow" }]
 run_in = "host"
 
+{% set hybrid_session = "dev" if hybrid_default else "dev:hybrid:session" %}
 [tasks."dev:hybrid:down"]
 group = "Development"
-description = "Stop the hybrid session (including a detached one), its containers and host listeners"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui stop'
+description = "Stop the hybrid session, or bring down a standalone hybrid stack"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" down hybrid --session {{ hybrid_session }}'
 run_in = "host"
 
 # Run a host command against the running hybrid profile's services, e.g.
@@ -570,54 +583,27 @@ run_in = "host"
 secrets = "required"
 env = { {{ hybrid_env }} }
 
-# The hybrid TUI: a services tab that starts the profile, and one tab per
-# host process following its log. `dev:hybrid:session` wraps it so quitting
-# always stops the stack. The services tab ends the run when it exits
-# (`shutdown_on_exit`): headless it exits promptly on a failed start, which
-# is what fails the run instead of idling until somebody stops it.
-[tasks."dev:hybrid:tui"]
+# Effigy owns the environment and its host process tabs. The host
+# workload bootstraps the object store after the listeners are ready.
+{% for name, profile, workspace, description in [(hybrid_session, "hybrid", hybrid_workspace, "Start the hybrid development session"), ("dev:hybrid:release", "hybrid-release", release_workspace, "Start the hybrid development session with production UI builds")] %}
+[tasks."profile:session:{{ profile }}"]
 visibility = "internal"
-group = "Maintenance"
-description = "Internal TUI layout for the hybrid dev session"
-mode = "tui"
 run_in = "host"
+run = 'exec python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session {{ profile }}'
+env = { {{ hybrid_env }} }
+
+[tasks."{{ name }}"]
+group = "Development"
+description = "{{ description }}"
+mode = "tui"
+workspace = "{{ workspace }}"
+container_lifecycle = true
+secrets = "required"
 concurrent = [
-  { name = "services", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session hybrid --start dev:hybrid', start = 1, tab = 5, shutdown_on_exit = true },
-  { name = "front", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid front', start = 2, tab = 1 },
-  { name = "admin", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid admin', start = 3, tab = 2 },
-  { name = "api", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid api', start = 4, tab = 3 },
-  { name = "jobs", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid jobs', start = 5, tab = 4 },
+  { name = "services", task = "profile:session:{{ profile }}", run_in = "host", after = ["environment"], shutdown_on_exit = true },
 ]
 
-[tasks."dev:hybrid:session"]
-group = "Development"
-description = "Start the hybrid development session: a TUI, or --headless to follow it as text, or --detach to leave it running (stop with `stop`)"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui {args}'
-run_in = "host"
-
-# Hybrid with front and admin served from production builds: no Vite dev
-# server, no HMR. Saves rebuild the production bundle; refresh to see them.
-# Shares the container profile's data like `hybrid`, and takes over from it.
-[tasks."dev:hybrid:release"]
-group = "Development"
-description = "Start the hybrid TUI serving production UI builds (--headless, --detach and stop as for dev:hybrid:session)"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid-release --tui dev:hybrid:release:tui {args}'
-run_in = "host"
-
-[tasks."dev:hybrid:release:tui"]
-visibility = "internal"
-group = "Maintenance"
-description = "Internal TUI layout for the hybrid-release dev session"
-mode = "tui"
-run_in = "host"
-concurrent = [
-  { name = "services", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" session hybrid-release --start dev:hybrid:release:up', start = 1, tab = 5, shutdown_on_exit = true },
-  { name = "front", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release front', start = 2, tab = 1 },
-  { name = "admin", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release admin', start = 3, tab = 2 },
-  { name = "api", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release api', start = 4, tab = 3 },
-  { name = "jobs", run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" follow hybrid-release jobs', start = 5, tab = 4 },
-]
-
+{% endfor %}
 [tasks."dev:hybrid:release:up"]
 visibility = "internal"
 group = "Maintenance"
@@ -644,21 +630,21 @@ run_in = "host"
 
 [tasks."dev:hybrid:release:down"]
 group = "Development"
-description = "Stop the hybrid-release session (including a detached one) and its profile"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid-release --tui dev:hybrid:release:tui stop'
+description = "Stop the hybrid-release session, or bring down its standalone stack"
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" down hybrid-release --session dev:hybrid:release'
 run_in = "host"
 
 {% if hybrid_default %}
-[tasks.dev]
+[tasks."dev:hybrid:session"]
 group = "Development"
-description = "Start the default local development session (--headless, --detach, and `dev stop`, `dev status`, `dev logs`)"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" dev hybrid --tui dev:hybrid:tui {args}'
+description = "Start the default hybrid development session (dev)"
+run = 'exec effigy dev {args}'
 run_in = "host"
 
 [tasks."dev:down"]
 group = "Development"
 description = "Stop the default local development session, including a detached one"
-run = [{ task = "dev:hybrid:down" }]
+run = 'exec effigy dev stop'
 run_in = "host"
 {% endif %}
 

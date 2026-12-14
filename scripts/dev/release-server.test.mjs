@@ -194,3 +194,66 @@ test("polls container source changes through the full Vite builder and serves se
   writeFileSync(join(root, "refresh"), "");
   await waitForBody("updated build");
 });
+
+test("managed listener opens only after the first production build settles", async (t) => {
+  const root = buildDir({
+    "package.json": "{}",
+    "scripts/generate-public-config.ts": "export {};",
+    "src/lib/config/public-api.generated.ts": 'export const publicApiConfig = {"apiVersion":"v1"} as const;',
+    "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
+    "node_modules/vite/index.js": `
+      import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+      export function createBuilder() {
+        return { buildApp() {
+          console.log("waiting to finish first build");
+          const poll = setInterval(() => {
+            if (!existsSync("finish")) return;
+            clearInterval(poll);
+            mkdirSync("build", { recursive: true });
+            writeFileSync("build/200.html", "production");
+          }, 50);
+          setInterval(() => {}, 60_000);
+        } };
+      }
+    `,
+  });
+  const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));
+  const child = spawn(process.execPath, [script], {
+    cwd: root, stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      EFFIGY_MANAGED_HOST_LISTENER_BIND: "127.0.0.1:0",
+      EFFIGY_PROFILE_GATEWAY_HTTPS_PORT: "443",
+      EFFIGY_PROFILE_PUBLIC_URL: "https://front.example.test",
+      EFFIGY_PROFILE_FRONT_PUBLIC_URL: "https://front.example.test",
+      EFFIGY_PROFILE_ADMIN_PUBLIC_URL: "https://admin.example.test",
+      EFFIGY_PROFILE_API_PUBLIC_URL: "https://api.example.test",
+    },
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  let log = "";
+  child.stdout.on("data", (chunk) => { log += chunk; });
+  child.stderr.on("data", (chunk) => { log += chunk; });
+  async function waitFor(pattern) {
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && child.exitCode === null) {
+      const match = log.match(pattern);
+      if (match) return match;
+      await delay(75);
+    }
+    assert.fail(`never matched ${pattern}: ${log}`);
+  }
+  await waitFor(/waiting to finish first build/);
+  assert.doesNotMatch(log, /listening on/);
+  writeFileSync(join(root, "finish"), "");
+  const [, port] = await waitFor(/listening on 127\.0\.0\.1:(\d+)/);
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "production");
+});

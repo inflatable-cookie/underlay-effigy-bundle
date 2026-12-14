@@ -208,95 +208,40 @@ and `profiles.admin_health_path` (default `/`) do. Each must return 200 without
 a session or rate limiting; use a public page such as `/login` when `/`
 redirects.
 
-`dev` and `dev:hybrid:session` pass their arguments to the session:
-`--headless` follows the same run as text and stops the stack when it ends,
-`--detach` starts it in the background and returns while the stack keeps running
-(a start that fails stops what it started), `status` and `logs` read the run, and
-`stop` stops the run and then leaves exactly one owner to tear the profile
-down. Quitting or stopping the managed run
-alone leaves the containers and host listeners up, which is why `dev:hybrid:down`
-and `dev:down` stop the run first. With no terminal and none of those, the
-session refuses with exit 2 before starting or stopping anything, naming
-`--headless` and `--detach`; `EFFIGY_MANAGED_HEADLESS=1` selects headless
-as for any managed task. With no terminal the wrapper does not prompt for the
-vault: Effigy resolves it once before any front end, or refuses naming the
-fix. `dev:hybrid:release` takes the same arguments. When the start fails, a
-`--headless` caller exits promptly with the failure code (and keeps it when an
-explicit stop follows), a `--detach` run ends promptly instead of idling, and
-the interactive TUI keeps showing the failure until the operator quits; a
-successful start still exits 0 when stopped.
+### Managed hybrid sessions
 
-Exactly one teardown owner tears the profile down per checkout, environment
-and run. An attached wrapper (`--headless` or the interactive TUI) records
-ownership — wrapper PID, its start fingerprint and a run token — under
-`.effigy/runtime/profile-session/teardown-<container>.json` before the run
-starts, and on its exit, including signals and failed starts, runs
-`container <profile> down` exactly once and records the result beside it. An
-explicit stop (`dev:down`, `dev:hybrid:down`, `stop`) with a live attached
-wrapper requests the managed stop, then joins that cleanup and propagates
-the recorded result; it never issues a second `down` to race the wrapper for
-Effigy's environment gate. With no live wrapper — a `--detach` run, which
-records only its run token and never a live owner, or a wrapper that is
-absent or dead — the explicit stop owns the cleanup and runs `down` once.
-Concurrent stops elect exactly one takeover owner with an atomic claim; the
-others join its recorded result, and takeover wins are preserved under the
-run token so a late-starting stop finds the outcome instead of tearing down
-again — an elected winner rechecks that result under its claim before
-starting, so a first stop that finished in between is propagated, never
-repeated. A record whose PID is dead, whose start fingerprint no longer matches
-(a reused PID, or none recorded), or whose token a replacement run has
-overwritten is not a live owner, so the stop takes over instead of joining a
-stranger; a replacement token (attached or detached) appearing at any point
-is neither joined nor torn down, and an older wrapper exiting after a
-replacement likewise leaves the record and the replacement's stack alone.
-Record claims and teardown transitions are single locked, verified
-sections, so a replacement cannot slip between a check and its write. A
-new run's claim also waits for an already-started teardown to settle
-before it lands, so a replacement never starts while the old `down` is
-still acting on the same environment. Results are kept per run token and
-never deleted by a claim (only week-old files are swept), and a claim
-waits for a live old owner's final result before replacing its record,
-so a stop joining the old run still propagates its outcome — a failed
-teardown included — after the replacement has landed. The headless
-failed-start code is likewise persisted under the run's token at its
-teardown transition, independent of the mutable owner record, and the
-shared startup-failure marker is cleared only when a new claim lands, so
-owner loss and replacement cannot erase a failed start before its
-joiners read it.
-`down` itself runs in a short-lived child shim (`_down_child`) that
-publishes the `down` exit code under the run token: a wrapper or takeover
-winner killed mid-teardown still leaves its outcome recorded, and a
-successor settles the in-flight shim — by its recorded PID, or by observing
-the matching process when the PID record was lost — then propagates that
-outcome instead of discarding it behind a second `down`. Ownership, claim
-and result records are verified as written: a caller that cannot record or
-publish them refuses to start or to tear down uncoordinated, and a failed
-publication stays marked on the owner or claim record so joining callers
-surface the failure instead of electing a silent second teardown. There is no retry around `down`: a real teardown failure
-surfaces as a non-zero exit from whichever caller owns it, and a failed
-headless start still exits with its recorded failure code, from the wrapper
-and from a stop that joined it.
+The environment and the session share a lifecycle. The hybrid task is bound
+to the `hybrid` workspace and lets Effigy start and settle that environment.
+Only the guest workspace declares the `dev` user and home. The hybrid
+workspaces run their workloads on the host and need no guest identity.
+The `services` workload runs on the host after the environment starts. It
+bootstraps the media bucket using the resolved profile environment, prints
+the effective hosts and `[dev] ready`, then waits for the session to end.
+Effigy provides the API, front, admin and jobs log tabs from the environment.
 
-`dev:hybrid:session` is the interactive form: a managed TUI with a
-`services` tab that runs `dev:hybrid` and shows the effective hosts, and one
-tab each for `front`, `admin`, `api` and `jobs` following that host process's
-log (the API tab shows the Rust build). Quitting the TUI always runs
-`container hybrid down` in the foreground; the TUI's own shutdown grace is too
-short for a stack teardown. `dev:hybrid` stays the detached form for scripts
-and agents.
+Use `--headless` to follow the same run as text, or `--detach` to return once
+the workloads launch. A detached run can still be bootstrapping. Use
+`logs services` on the managed selector to watch for `[dev] ready`. A
+bootstrap failure ends the session and makes a foreground headless run exit
+non-zero. Effigy resolves vault access before it opens the session and
+shares that access with its workloads and host processes.
 
-Operator ruling (2026-10-23): the vault passphrase is asked before the TUI
-opens, never inside a tab. The services tab's `dev:hybrid` is its own Effigy
-invocation, and only a task named `dev` gets prompt-free local-dev access, so
-the session checks `secrets doctor` (detached from the terminal, where doctor
-would prompt itself) and runs `effigy secrets unlock` first when the vault is
-locked. The vault then stays unlocked until `effigy secrets lock`. This is an
-interim: Effigy's native dev session (Effigy Q-007) resolves secret access
-once before rendering and replaces it.
+Use `stop` on the managed selector, or `dev:down` when hybrid is the default.
+Effigy waits for the run to settle and brings down an environment it started.
+If the environment was already running from an explicit `container hybrid up`,
+the session borrows it. Stopping the session leaves the containers and host
+processes running. Use `container hybrid down` to bring down that stack.
 
-`profiles.dev = "hybrid"` makes `effigy dev` run `dev:hybrid:session` (and
-`dev:down` stop the profile); the container session stays available as
-`dev:container`. The default, `container`, leaves `dev` unchanged.
+`dev:hybrid` is the standalone start path. `dev:hybrid:down` stops an
+active or interrupted managed run through Effigy. With no managed run to
+settle, it brings down the standalone environment. `dev:hybrid:release:down`
+does the same for the release profile.
+
+With `profiles.dev = "hybrid"`, the managed selector is `dev` and
+`dev:hybrid:session` forwards to it. Use `dev` for live controls. The full
+container session is available as `dev:container`. With the default
+`profiles.dev = "container"`, the managed hybrid selector is
+`dev:hybrid:session`.
 
 ### Container session composition
 
@@ -375,8 +320,9 @@ run as in their dev twins.
   served by `scripts/dev/release-server.mjs`. It shares the container
   profile's data through `data_from` and the same hostnames, so `up` of any
   one of `stack`, `hybrid` and `hybrid-release` hands over from the others.
-  `dev:hybrid:release` is the TUI (quitting stops the profile);
-  `dev:hybrid:release:up`, `:status`, `:logs` and `:down` operate it detached.
+  `dev:hybrid:release` owns a managed session with the same lifecycle as
+  hybrid. `dev:hybrid:release:up`, `:status`, `:logs` and `:down` also
+  provide standalone controls.
 - `dev:container:release`: the container session with front and admin running
   the release server inside the workspace container on the usual ports. Guest
   tasks resolve the script from the materialized Git or OCI bundle. UI setup
@@ -629,15 +575,10 @@ The bundle keeps `proof:dev-profiles:public-origin` (helper security, opt-out,
 hook chaining and request/body preservation tests with bounded runner
 lifetime) and `test:profiles` (profile environment mapping, the native
 `HOST`/`PORT` exec seam through a fake nested selector, and release-server
-units, the `dev` flag handling, the one-teardown-owner lifecycle (both
-arrival orders behind a held `down`, detached ownership, concurrent-stop
-election, owner loss including a wrapper killed mid-`down` whose published
-outcome a takeover propagates without a second `down`, replacement runs
-(attached and detached), stale records, unverifiable records, publication
-failure seen by joiners and teardown-failure propagation) and the
+units, the hybrid bootstrap and standalone stop paths, and the
 fresh-test-storage cycle).
 `proof:bootstrap-sources` renders all three profiles and asserts the
-API host process is the unchanged nested selector with its owning task,
+managed tasks bind their environments and the API host process is the unchanged nested selector with its owning task,
 secrets, environment and declared readiness/route, and no second Python
 process or startup timer. The private-Effigy qualification harness
 (`proof:dev-profiles`, `:reference`, `:reference-runtime`,

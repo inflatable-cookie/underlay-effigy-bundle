@@ -487,20 +487,51 @@ run = "cd {repo} && bun install --frozen-lockfile"
             self.assertEqual(names[0], "api", container)
             self.assertEqual(names[-1], "jobs", container)
 
-    def test_session_tasks_forward_their_arguments_and_down_stops_the_run(self) -> None:
-        tasks = self.fixture(inputs=self.PROFILE_INPUTS).effective()["tasks"]
-        for name, container, tui in (
-            ("dev", "hybrid", "dev:hybrid:tui"),
-            ("dev:hybrid:session", "hybrid", "dev:hybrid:tui"),
-            ("dev:hybrid:release", "hybrid-release", "dev:hybrid:release:tui"),
-        ):
-            self.assertTrue(tasks[name]["run"].endswith(f"profile_env.py\" dev {container} --tui {tui} {{args}}"), tasks[name]["run"])
-        for name, container, tui in (
-            ("dev:hybrid:down", "hybrid", "dev:hybrid:tui"),
-            ("dev:hybrid:release:down", "hybrid-release", "dev:hybrid:release:tui"),
-        ):
-            self.assertTrue(tasks[name]["run"].endswith(f"profile_env.py\" dev {container} --tui {tui} stop"), tasks[name]["run"])
-        self.assertEqual(tasks["dev:down"]["run"], [{"task": "dev:hybrid:down"}])
+    def test_sessions_bind_effigys_environment_and_one_host_bootstrap(self) -> None:
+        for mode, selector in (("hybrid", "dev"), ("container", "dev:hybrid:session")):
+            with self.subTest(mode=mode):
+                fixture = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.dev": mode})
+                eff = fixture.effective()
+                tasks = eff["tasks"]
+                system = eff["systems"]["dev"]
+                self.assertNotIn("user", system)
+                self.assertNotIn("home", system)
+                workspaces = system["workspaces"]
+                self.assertEqual(workspaces[system["default_workspace"]], {"user": "dev", "home": "/home/dev"})
+                for name, container in ((selector, "hybrid"), ("dev:hybrid:release", "hybrid-release")):
+                    task = tasks[name]
+                    self.assertEqual(task["mode"], "tui")
+                    self.assertTrue(task["container_lifecycle"])
+                    self.assertEqual(workspaces[task["workspace"]], {"container": container, "working_dir": "/tmp"})
+                    self.assertEqual(task["secrets"], "required")
+                    (bootstrap,) = task["concurrent"]
+                    self.assertEqual(bootstrap["run_in"], "host")
+                    self.assertEqual(bootstrap["after"], ["environment"])
+                    self.assertTrue(bootstrap["shutdown_on_exit"])
+                    self.assertEqual(bootstrap["task"], f"profile:session:{container}")
+                    self.assertEqual(tasks[bootstrap["task"]]["env"]["EFFIGY_PROFILE_DATABASE"], "acme")
+                    plan = envelope(["--plan", name], fixture.consumer)
+                    self.assertTrue(plan.get("ok"), plan.get("error"))
+                    self.assertIn("EFFIGY_PROFILE_BUCKET=", plan["result"]["command"])
+                    self.assertIn(f'profile_env.py" session {container}', plan["result"]["command"])
+                self.assertTrue(tasks["dev:hybrid:down"]["run"].endswith(f"down hybrid --session {selector}"))
+                self.assertTrue(tasks["dev:hybrid:release:down"]["run"].endswith(
+                    "down hybrid-release --session dev:hybrid:release"
+                ))
+                self.assertNotIn("dev:hybrid:tui", tasks)
+                if mode == "hybrid":
+                    self.assertEqual(tasks["dev:down"]["run"], "exec effigy dev stop")
+                    self.assertEqual(tasks["dev:hybrid:session"]["run"], "exec effigy dev {args}")
+
+    def test_hybrid_workspace_names_preserve_a_custom_default_workspace(self) -> None:
+        eff = self.fixture(inputs={
+            **self.PROFILE_INPUTS, "system_name": "custom", "default_workspace": "hybrid",
+        }).effective()
+        system = eff["systems"]["custom"]
+        self.assertEqual(system["default_workspace"], "hybrid")
+        self.assertEqual(system["workspaces"]["hybrid"], {"user": "dev", "home": "/home/dev"})
+        binding = system["workspaces"][eff["tasks"]["dev"]["workspace"]]
+        self.assertEqual(binding["container"], "hybrid")
 
     def test_default_test_profile_is_unchanged_and_declares_no_database_only_container(self) -> None:
         eff = self.fixture(inputs=self.PROFILE_INPUTS).effective()

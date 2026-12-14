@@ -48,8 +48,6 @@ Optional inputs:
   first entry of `databases`.
 - `checks.parallel` — `false` by default; see [Parallel checks](#parallel-checks).
 
-All three work on any Effigy that meets the current floor, 0.19.0.
-
 For consumers that use released Underlay and Poodle packages, opt out of
 sibling checkouts in the bundle inputs:
 
@@ -119,57 +117,46 @@ test_task = "acme-api/test"   # what dev:test runs
 test_timeout_secs = 900
 ```
 
-With `dev = "hybrid"`, `effigy dev` opens the hybrid TUI: a `services` tab
-plus live `front`, `admin`, `api` and `jobs` log tabs. Quitting it stops the
-stack. Each log tab tails its host-process log from the moment the tab
-opens. When Effigy quarantines and replaces a log, the tab prints a
-`… log restarted …` gap line and then only bytes from the new file.
-`effigy dev:hybrid` starts the same stack detached, and `effigy dev:down`
-stops it. The whole-stack container session remains
-available as `dev:container`.
-
-Without a terminal, say how to run it:
+With `dev = "hybrid"`, `effigy dev` opens the hybrid TUI. Effigy starts the
+environment and provides live tabs for the API, front, admin and jobs. The
+`services` tab bootstraps the object store and prints `[dev] ready`. When the
+session ends, Effigy brings down an environment it started. A session that
+borrows an existing stack from `effigy container hybrid up` leaves it running.
+The whole-stack container session remains available as `dev:container`.
 
 ```sh
-effigy dev --headless      # follow the run as text; stops the stack when it ends
-effigy dev --detach        # start in the background and return; the stack keeps running
-effigy dev stop            # after --detach: stop the run and the stack
-effigy dev:down            # stop from anywhere, including a live --headless run
-effigy dev:hybrid:tui status | logs <pane> [--follow] | stop    # the run's own controls
+effigy dev --headless        # follow the session as text
+effigy dev --detach          # return after the workloads launch
+effigy dev logs services     # look for [dev] ready
+effigy dev status
+effigy dev:down              # stop the managed session and wait for cleanup
 ```
 
-`dev:hybrid:session` and `dev:hybrid:release` take the same arguments. A plain
-`effigy dev` without a terminal refuses with exit 2 before starting or
-stopping anything, and names `--headless` and `--detach`. `--detach` returns
-once the run has started, not once the stack is ready: watch
-`effigy dev:hybrid:tui logs services` for the hosts list and the `[dev] ready`
-line. A start that fails stops what it started. `dev status`, `dev logs` and
-`dev stop` are `effigy dev` runs themselves, so they cannot start while an
-attached `dev` or `dev --headless` holds the `dev` task; use `dev:down` or
-`dev:hybrid:tui` for that case.
+Use `dev:hybrid:session` as the managed selector when hybrid is opt-in and
+`dev` still runs the full container stack. Use `dev:hybrid:release` for the
+managed release session. Both accept the same flags and controls. Detach can
+return before bootstrap finishes. Wait for `[dev] ready` before using the
+routes. A failed bootstrap exits non-zero under `--headless`.
 
 `effigy dev:hybrid:release` and `effigy dev:container:release` are the same
 modes with front and admin served from production builds instead of the Vite
 dev server: no HMR, and a save rebuilds the bundle (refresh to see it). The
 Rust API and jobs are unchanged, and the data is shared with the dev modes.
 
-- `effigy dev:hybrid` starts the `hybrid` services, the API, front and admin
-  listeners and the background `jobs` worker; the listeners are served behind
-  the gateway on the usual app hostnames. `dev:hybrid:status`,
-  `dev:hybrid:logs` and `dev:hybrid:down` operate it. Use it instead of `dev`,
-  not alongside it.
+- `effigy dev:hybrid` starts a standalone hybrid environment and bootstraps
+  its media bucket. Use `dev:hybrid:status` and `dev:hybrid:logs` for the
+  environment, and `dev:hybrid:down` to bring it down without a managed session.
+  For a stack started with explicit `container hybrid up`, use
+  `effigy container hybrid down` when you want to bring it down.
 - `effigy dev:test` empties the test environment's storage, starts it, runs
   `test_task` once, and tears it down, even on failure or timeout. Every run
   starts from an empty database (see [Test stack](#test-stack)).
 - Linked worktrees get their own scoped hostnames, ports and data
   automatically.
 
-Profiles run on the installed Effigy, built from `main` with
-`effigy bootstrap:local`; restart a running shared gateway after installing.
-Native `HOST`/`PORT` managed listeners date from Effigy 0.15; the bundle itself
-now requires Effigy 0.19.0 (older Effigy refuses it or falls back to an older
-bundle tag); the 2026-10-15 qualification used `main` at `e91cd4c`. The app reads its public host,
-CORS origins, cookie domain, database and SMTP settings from the environment
+Effigy 0.19.0 supports managed hybrid workspaces that share data with the
+container profile. The app reads its public host, CORS origins, cookie domain,
+database and SMTP settings from the environment
 the bundle supplies; object-store settings still come from the app's own
 config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-in-profiles)
 for the full contract and adoption limits.
@@ -191,18 +178,9 @@ Consumers with `profiles.enabled = true` see these without setting any new input
   declared after them. A failed API no longer withholds them, and Effigy 0.18.3
   launches independent listeners together, so they start beside the API instead
   of after it; the stack is still ready only when all listeners are.
-- `dev`, `dev:hybrid:session` and `dev:hybrid:release` pass their arguments to the
-  managed run, and a plain `dev` with no terminal refuses with exit 2 instead of
-  printing the plan.
-- `dev:down` and `dev:hybrid:down` stop the managed run as well as the profile's
-  containers.
-- A hybrid session whose start fails (`container hybrid up` or the object-store
-  bootstrap) exits non-zero under `--headless` as soon as the failure is known,
-  ends the run promptly under `--detach` instead of idling in the background,
-  and still exits non-zero when an explicit stop follows it, instead of idling
-  until stopped and reporting success. The interactive TUI is unchanged: it
-  shows the failure and waits for the operator to quit. A session that started
-  successfully still exits 0 when stopped.
+- The managed hybrid sessions let Effigy own their environments and show host
+  process logs. Stop through the managed selector to leave a borrowed stack
+  running. Use the standalone down path when there is no session to stop.
 - The bundle's own secret keys no longer carry the `containers` target, so a
   locked vault does not block a backing-only `effigy container up --detach` or
   the DB auto-start behind a DB-backed selector. App secrets still reach the API
@@ -253,7 +231,7 @@ Everything else in this release is opt-in: `profiles.test_services`,
 
 On an existing checkout, refresh the locked bundle before you set or check a
 new input. Pulling the consumer repo does not move its locked bundle, and
-`stale: false` only means the declaration matches the lock. With Effigy 0.18.3
+`stale: false` only means the declaration matches the lock. With Effigy 0.19.0
 or later, on the host — and with the stack stopped, because a stack retargeted
 while it runs can keep its old `runtime.env`/`runtime.json` mounted (see
 [retargeting a running stack](docs/knowledge/contracts/dev-secrets.md#retargeting-a-running-stack)):
@@ -265,8 +243,7 @@ effigy bundle inspect     # confirm 13859e4e or a descendant
 effigy dev:test --help
 ```
 
-Newer Effigy refuses a retargeted-but-running reapply with that guidance
-(Effigy #1332); the published 0.18.3 does not, so stop the stack yourself.
+Effigy 0.19.0 refuses to reapply a retargeted stack while it is running.
 
 ### Test stack
 
@@ -306,9 +283,7 @@ and the `EFFIGY_PROFILE_*` names the bundle declares; it receives no
 (hybrid) is live: the full profile's API shares Effigy's `profile:api` task
 lock with the hybrid API and fails with exit 75 beside it. The stack's own
 `*.test` hostnames keep answering while `dev:test` starts and tears down its
-database, because Effigy 0.18.3 keeps sibling environments' gateway routes
-(0.18.1 and older replace the checkout's route set, which is why the floor is
-0.18.3).
+database. Effigy has kept sibling environments' gateway routes since 0.18.3.
 
 ### Parallel checks
 

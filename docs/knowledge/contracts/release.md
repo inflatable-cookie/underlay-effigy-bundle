@@ -19,8 +19,9 @@ compatible tag when the default branch's Effigy version bounds exclude the
 running binary. Upgrading Effigy re-evaluates the branch. Explicit Git tags
 and revisions keep their pins and report incompatible version bounds as errors.
 
-The current bundle requires Effigy v0.19.0, the first published release with
-`secrets init --if-missing`. Effigy v0.18.3 falls back to the `v0.18.3` bundle
+The current bundle requires Effigy v0.19.0 for `secrets init --if-missing` and
+managed hybrid workspaces that share data with the container profile and run
+their workloads on the host. Effigy v0.18.3 falls back to the `v0.18.3` bundle
 tag, the last compatible bundle for that version. Effigy v0.17.0 through
 v0.18.2 fall back to the `v0.17.0` tag; Effigy v0.16.0 falls back to the
 `v0.16.0` tag. Effigy v0.15.x and older report an upgrade error when loading
