@@ -12,8 +12,9 @@ The shared secret keys are declared in `export.toml`; usage is in the
 - Bootstrap uses `secrets init --if-missing`: it creates a missing vault, does
   nothing when a valid vault exists, and fails closed for an unreadable or
   corrupt vault. Published Effigy v0.18.3 rejects the flag as an unknown
-  argument (exit 2); the bundle floor remains at 0.18.3 until an Effigy release
-  includes it.
+  argument (exit 2); the bundle requires Effigy v0.19.0, the first published
+  release with the flag. A floating bundle source on Effigy v0.18.3 selects
+  the `v0.18.3` compatibility tag until upgrade.
 - The bundle hook is `scripts/generate-dev-secrets.rhai`, a single rhai step on
   the host. It stores each generated key that is missing; existing values stay.
 - Neither entry point forwards arguments to the hook: `effigy secrets init`

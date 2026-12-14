@@ -1,13 +1,14 @@
 #!/usr/bin/env python3.11
 """Render and plan regression for the bootstrap setup and pinned sources.
 
-Each scenario writes a nonsecret consumer fixture into a fresh mktemp root,
-points `[bundle].base` at this checkout, and reads Effigy's own surfaces:
-`config --inspect` (effective manifest) and `bootstrap --plan`. Nothing is
-fetched, acquired, installed or started. It needs Effigy 0.18.3 or later on
-PATH and fails with the bundle's version-floor refusal otherwise. The one execution is `deps:prepare`
-in a fixture with no package manifests: it proves the rhai helper compiles and
-dispatches, and it has nothing to install.
+Each scenario writes a nonsecret consumer fixture into a fresh mktemp root and
+points `[bundle].base` at this checkout. Most read Effigy's `config --inspect`
+and `bootstrap --plan` surfaces. One runs `bootstrap --no-start` twice with a
+throwaway passphrase to prove a missing vault is created and a valid vault is
+preserved. Nothing is fetched, acquired, installed or started. The one
+`deps:prepare` execution uses a fixture with no package manifests, so it only
+proves the rhai helper compiles and dispatches. These tests need Effigy 0.19.0
+or later on PATH and fail with the bundle's version-floor refusal otherwise.
 """
 
 from __future__ import annotations
@@ -73,8 +74,10 @@ def bundle_block(inputs: dict[str, object], bundle: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_effigy(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([EFFIGY, *args], cwd=cwd, capture_output=True, text=True, timeout=180, check=False)
+def run_effigy(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [EFFIGY, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=180, check=False
+    )
 
 
 def envelope(args: list[str], cwd: Path) -> dict:
@@ -677,7 +680,7 @@ run = "cd {repo} && bun install --frozen-lockfile"
     # 8. An explicit bundle source reports the required version on v0.16.0 (the only legacy binary exercised here).
     def test_version_floor_is_declared_and_v016_refuses(self) -> None:
         export = (BUNDLE / "export.toml").read_text(encoding="utf-8")
-        self.assertIn('minimum_effigy_version = "0.18.3"', export)
+        self.assertIn('minimum_effigy_version = "0.19.0"', export)
         self.assertIn('extend = ["secrets"]', export)
         legacy = os.environ.get("EFFIGY_V016_BIN")
         if not legacy:
@@ -685,9 +688,9 @@ run = "cd {repo} && bun install --frozen-lockfile"
         fx = self.fixture()
         proc = subprocess.run([legacy, "--repo", str(fx.consumer), "config", "--inspect"],
                               cwd=fx.consumer, capture_output=True, text=True, timeout=180, check=False)
-        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.18.3 bundle")
+        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.19.0 bundle")
         output = proc.stdout + proc.stderr
-        self.assertIn("0.18.3", output)
+        self.assertIn("0.19.0", output)
         self.assertIn("0.16.0", output)
 
     # 9. One run of deps:prepare in a fixture with no package manifests: compiles and dispatches.
@@ -696,6 +699,31 @@ run = "cd {repo} && bun install --frozen-lockfile"
         proc = run_effigy(["--repo", str(fx.consumer), "deps:prepare"], fx.consumer)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("unsupported ui setup target", proc.stdout + proc.stderr)
+
+    def test_bootstrap_initializes_missing_vault_and_preserves_it_on_rerun(self) -> None:
+        fx = self.fixture(
+            inputs={"sources.siblings": False},
+            extra_toml='\n[bootstrap]\nsetup = ["secrets init --if-missing"]\n',
+        )
+        env = dict(os.environ, EFFIGY_SECRET_PASSPHRASE="fixture-passphrase")
+
+        first = run_effigy(["bootstrap", "--no-start"], fx.consumer, env)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = self.bootstrap_doctor_names(fx.consumer, env)
+        self.assertTrue(before, "bootstrap left the fresh fixture vault without declared keys")
+
+        second = run_effigy(["bootstrap", "--no-start"], fx.consumer, env)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        after = self.bootstrap_doctor_names(fx.consumer, env)
+        self.assertEqual(after, before, "rerunning bootstrap changed the vault key names")
+
+    def bootstrap_doctor_names(self, consumer: Path, env: dict[str, str]) -> list[str]:
+        proc = run_effigy(["--json", "secrets", "doctor"], consumer, env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = json.loads(proc.stdout).get("result") or {}
+        keys = result.get("keys")
+        self.assertIsInstance(keys, list, f"doctor returned no key list: {sorted(result)}")
+        return sorted(key["name"] for key in keys)
 
     # 10. Every bundle secret key is an app-process key: `tasks` (plus `rhai`,
     # and `artifacts` for the object-store pair) and never `containers`. That is

@@ -17,7 +17,8 @@ databases = ["acme", "acme_test"]
 When `project_name` is omitted, the bundle derives one from
 `<workspace_subdir>-underlay`, for example `acme-underlay`.
 
-Use Effigy 0.18.3 or later for the current bundle. For the behavior on older
+Use Effigy 0.19.0 or later for the current bundle. Effigy 0.18.3 selects the
+`v0.18.3` compatibility tag until it is upgraded. For the behavior on older
 Effigy versions, see the [bundle release contract](docs/knowledge/contracts/release.md).
 
 ## Inputs
@@ -47,7 +48,7 @@ Optional inputs:
   first entry of `databases`.
 - `checks.parallel` — `false` by default; see [Parallel checks](#parallel-checks).
 
-All three work on any Effigy that meets the current floor, 0.18.3.
+All three work on any Effigy that meets the current floor, 0.19.0.
 
 For consumers that use released Underlay and Poodle packages, opt out of
 sibling checkouts in the bundle inputs:
@@ -71,9 +72,9 @@ start = "dev"
 `secrets init --if-missing` creates the vault when it is missing and is a no-op
 when a valid vault already exists, so `effigy bootstrap` can be rerun without
 replacing the vault. Effigy builds without this flag stop setup with an
-`unknown argument` error. Published Effigy v0.18.3 does not include the flag;
-the minimum version stays at 0.18.3 until an Effigy release with the flag is
-available.
+`unknown argument` error. The current minimum is Effigy v0.19.0, which includes
+the flag; a floating bundle source on Effigy v0.18.3 selects the `v0.18.3`
+compatibility tag and keeps the previous setup until Effigy is upgraded.
 
 - `deps:prepare` replaces the retired `bootstrap deps sync`. It hydrates the
   sibling checkouts, client, ui, front and admin with the same fingerprinted
@@ -166,7 +167,7 @@ Rust API and jobs are unchanged, and the data is shared with the dev modes.
 Profiles run on the installed Effigy, built from `main` with
 `effigy bootstrap:local`; restart a running shared gateway after installing.
 Native `HOST`/`PORT` managed listeners date from Effigy 0.15; the bundle itself
-now requires Effigy 0.18.3 (older Effigy refuses it or falls back to an older
+now requires Effigy 0.19.0 (older Effigy refuses it or falls back to an older
 bundle tag); the 2026-10-15 qualification used `main` at `e91cd4c`. The app reads its public host,
 CORS origins, cookie domain, database and SMTP settings from the environment
 the bundle supplies; object-store settings still come from the app's own
@@ -174,6 +175,11 @@ config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-
 for the full contract and adoption limits.
 
 ### Default behaviour changes
+
+Every consumer can rerun `effigy bootstrap` after initializing a vault. Setup
+uses `secrets init --if-missing` to preserve a valid existing vault. This
+requires Effigy v0.19.0; Effigy v0.18.3 continues to use the `v0.18.3`
+compatibility tag until upgraded.
 
 Consumers with `profiles.enabled = true` see these without setting any new input:
 
