@@ -51,6 +51,12 @@ The ruling preserves the shared rollback below.
 - A consumer on default inputs sees no change, except the behaviour changes the
   README lists under "Default behaviour changes"; add to that list whenever a
   release alters a default.
+- With `checks.parallel = true`, root `qa` runs sibling, docs and API checks
+  once and invokes each configured JavaScript package's `qa` selector once in
+  parallel. Each package selector owns its `validate` and package QA-only
+  checks. With the option omitted or false, root `qa` keeps its existing
+  `health` plus `validate` composition for consumers without package `qa`
+  selectors.
 - A consumer opting into a new input sees the documented effect.
 - A consumer with `sources.siblings = false` resolves bundle tasks without
   sibling catalogs or checkout paths.

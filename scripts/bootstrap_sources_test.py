@@ -16,10 +16,14 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "dev"))
+import profile_env  # noqa: E402
 
 BUNDLE = Path(__file__).resolve().parents[1]
 EFFIGY = os.environ.get("EFFIGY_BIN", "effigy")
@@ -248,7 +252,8 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertEqual(release["run"], f"effigy {serve}")
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
-                self.assertEqual(entry["setup"], [{"run": f"cd {{repo}} && effigy {setup}"}])
+                self.assertEqual(entry["setup"], [{"task": setup}])
+                self.assertNotIn("effigy", json.dumps(entry["setup"]))
         for pane in ("api", "jobs"):
             selector = f"workspace:rust:{pane}"
             self.assertEqual(tasks[selector]["run_in"], "either")
@@ -258,7 +263,151 @@ class BootstrapSourcesTest(unittest.TestCase):
             for profile in ("dev:container", "dev:container:release"):
                 entry = next(entry for entry in tasks[profile]["concurrent"] if entry["name"] == pane)
                 self.assertEqual(entry["run"], f"effigy {selector}")
-                self.assertEqual(tasks[profile]["health_wait_timeout_secs"], 900)
+        # The session waits for readiness but carries no explicit timeout: bundle
+        # task fields merge key by key into a consumer override, so an inherited
+        # `health_wait_timeout_secs` would strand a bare `health_wait = false`.
+        for profile in ("dev:container", "dev:container:release"):
+            self.assertTrue(tasks[profile]["health_wait"])
+            self.assertNotIn("health_wait_timeout_secs", tasks[profile])
+
+    # 3b3. Container-mode Rust workloads carry plain-service-name connection
+    # settings, so a linked worktree (whose container DNS is scoped to its
+    # own base domain) reaches Postgres, Mailpit and Silo by the names that
+    # resolve in every checkout instead of the declared `<service>.<host>`
+    # names that only resolve in the primary checkout. The rendered env
+    # must equal profile_env.container_environment, the twin of the hybrid
+    # profile's app_environment service subset, so the modes do not drift.
+    # It renders with profiles disabled too: container mode is the default.
+    def test_container_rust_workloads_carry_plain_service_env(self) -> None:
+        cases = [
+            ({}, profile_env.container_environment("fixture", "fixture-underlay-media", "https://s3.fixture.test")),
+            ({"project_name": "acme-dev", "host": "acme.test", "databases": ["acme", "acme_test"]},
+             profile_env.container_environment("acme", "acme-media", "https://s3.acme.test")),
+            ({"host": "acme.test", "routes.s3": "blob"},
+             profile_env.container_environment("fixture", "fixture-underlay-media", "https://blob.acme.test")),
+        ]
+        for inputs, expected in cases:
+            tasks = self.fixture(inputs=inputs).effective()["tasks"]
+            for workload in ("api", "jobs"):
+                self.assertEqual(tasks[f"workspace:rust:{workload}"]["env"], expected, workload)
+            for value in expected.values():
+                self.assertNotIn("@postgres.", value)
+                self.assertNotIn("@mailpit.", value)
+                self.assertNotIn("//silo.", value)
+
+    # 3b2. Acowtancy-shaped container override: the session sets only
+    # `health_wait = false`, and the admin pane setup references the
+    # consumer's host-only `workspace:js:prepare`. Bundle task fields merge
+    # key by key into the override, so the bundle must not contribute a
+    # dangling `health_wait_timeout_secs`. The guest-slot half is a documented
+    # constraint, not a bundle fix: pane setups execute inside the container
+    # (the runner routes the rendered setup through `container shell`), and a
+    # sequence-run host-only task resolves to a nested `effigy` invocation
+    # that the guest refuses live with ``runs on the host
+    # (`run_in = "host"`)`` followed by ``admin` setup exited 1``.
+    # Plan-time resolution passes, so the fixture pins the exact composition
+    # and the plan result; the runtime routing proof is the live run. Host
+    # preparation belongs in bootstrap setup and host tasks.
+    ACOWTANCY_INPUTS = {
+        "sources.siblings": False,
+        "profiles.enabled": True, "profiles.dev": "hybrid",
+        "host": "acowtancy.test", "workspace_subdir": "acowtancy",
+        "databases": ["acowtancy", "acowtancy_test"],
+        "dirs.api": "apps/farmyard", "dirs.front": "apps/cream",
+        "dirs.admin": "apps/dairy", "dirs.ui": "packages/froyo",
+        "dirs.client": "packages/cattle-grid",
+        "catalogs.api": "farmyard", "catalogs.front": "cream",
+        "catalogs.admin": "dairy", "catalogs.ui": "froyo",
+        "catalogs.client": "cattle-grid",
+    }
+    ACOWTANCY_OVERRIDE = """
+[tasks]
+"dev:container" = { group = "Development", description = "Run development container", mode = "tui", container_lifecycle = true, gateway = true, health_wait = false, secrets = "required", concurrent = [
+  { name = "front", task = "cream/dev", start = 6, tab = 1, after = ["environment"] },
+  { name = "admin", task = "dairy/dev", setup = [{ task = "workspace:js:prepare" }], start = 5, tab = 2, after = ["environment"] },
+  { name = "api", task = "farmyard/dev:api", start = 4, tab = 3, after = ["environment"] },
+  { name = "jobs", task = "farmyard/dev:jobs", start = 3, tab = 4, after = ["environment"] },
+  { role = "shell", service = "workspace", start = 2, tab = 5 },
+  { role = "lifecycle", start = 1, tab = 6 },
+] }
+
+[tasks."workspace:js:prepare"]
+group = "Operations"
+description = "Prepare workspace js prepare"
+run_in = "host"
+lock = "js-workspace-install"
+run = "cd {repo} && bun install --frozen-lockfile"
+"""
+    SESSION_STUBS = {
+        "apps/cream": ("cream", ["dev"]),
+        "apps/dairy": ("dairy", ["dev"]),
+        "apps/farmyard": ("farmyard", ["dev:api", "dev:jobs"]),
+    }
+
+    def stub_session_tasks(self, fx: Fixture) -> None:
+        for path, (alias, names) in self.SESSION_STUBS.items():
+            body = "[catalog]\n" + f'alias = "{alias}"\n'
+            for name in names:
+                body += f'\n[tasks."{name}"]\nrun = "true"\nrun_in = "either"\n'
+            (fx.consumer / path / "effigy.toml").write_text(body, encoding="utf-8")
+
+    def plan_session(self, fx: Fixture, selector: str = "dev:container") -> dict:
+        payload = envelope(["--plan", selector], fx.consumer)
+        self.assertTrue(payload.get("ok"), f"effigy --plan {selector} refused: {payload.get('error')}")
+        return payload["result"]
+
+    def test_acowtancy_shaped_override_turns_off_health_wait_without_clearing_a_field(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
+        self.stub_session_tasks(fx)
+        task = fx.effective()["tasks"]["dev:container"]
+        self.assertFalse(task["health_wait"])
+        self.assertNotIn("health_wait_timeout_secs", task)
+        self.plan_session(fx)
+
+    def test_acowtancy_shaped_override_host_task_in_guest_slot_plans_but_needs_host_phase(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS, extra_toml=self.ACOWTANCY_OVERRIDE)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        admin = next(entry for entry in tasks["dev:container"]["concurrent"] if entry.get("name") == "admin")
+        # The consumer-owned slot is preserved verbatim: the bundle cannot
+        # rewrite a wholesale-replaced entry. The reference resolves at plan
+        # time, so the plan below stays green; live, the runner executes this
+        # step inside the container and the nested invocation is refused.
+        self.assertEqual(admin["setup"], [{"task": "workspace:js:prepare"}])
+        self.assertEqual(tasks["workspace:js:prepare"]["run_in"], "host")
+        self.plan_session(fx)
+
+    def test_bundle_default_session_setups_stay_in_the_guest(self) -> None:
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        for profile in ("dev:container", "dev:container:release"):
+            for pane in ("front", "admin"):
+                entry = next(entry for entry in tasks[profile]["concurrent"] if entry.get("name") == pane)
+                self.assertEqual(entry["setup"], [{"task": f"workspace:{pane}:prepare"}])
+                # The guest step must not shell out to `effigy`: the slot
+                # executes inside the container, where a re-resolving selector
+                # could divert to a host-only consumer override. Task refs
+                # resolve once at plan time into the guest-safe command.
+                self.assertNotIn("effigy", json.dumps(entry["setup"]))
+                self.assertEqual(tasks[f"workspace:{pane}:prepare"]["run_in"], "either")
+        self.plan_session(fx)
+
+    def test_container_dev_panes_pass_the_declared_app_hosts_to_the_guest_wrapper(self) -> None:
+        # The consumer dev-server config reads EFFIGY_PROFILE_ALLOWED_HOSTS and
+        # adds these declared hosts plus the wrapper's effective scoped names.
+        # The panes keep their consumer selector and their setup slot.
+        fx = self.fixture(inputs=self.ACOWTANCY_INPUTS)
+        self.stub_session_tasks(fx)
+        tasks = fx.effective()["tasks"]
+        for pane, selector in (("front", "cream/dev"), ("admin", "dairy/dev")):
+            entry = next(entry for entry in tasks["dev:container"]["concurrent"] if entry.get("name") == pane)
+            self.assertNotIn("task", entry, pane)
+            self.assertIn("/scripts/dev/guest-ui-dev.sh", entry["run"], pane)
+            self.assertIn(f'"{selector}"', entry["run"], pane)
+            self.assertIn('"api.acowtancy.test" "acowtancy.test" "admin.acowtancy.test"', entry["run"], pane)
+            self.assertEqual(entry["setup"], [{"task": f"workspace:{pane}:prepare"}])
+        self.plan_session(fx)
 
     # 3c. All three host profiles run the API as the unchanged nested selector.
     # Effigy reserves the listener's loopback port and passes HOST/PORT, so the
@@ -425,6 +574,7 @@ class BootstrapSourcesTest(unittest.TestCase):
         for name in ("health", "validate"):
             self.assertTrue(all("task" in step for step in default[name]["run"]), name)
         self.assertEqual([step["task"] for step in default["qa"]["run"][:2]], ["health", "validate"])
+        self.assertNotIn("parallel", json.dumps(default["qa"]["run"]))
 
         tasks = self.fixture(inputs={**inputs, "checks.parallel": True}).effective()["tasks"]
         for name in ("health", "validate"):
@@ -438,12 +588,20 @@ class BootstrapSourcesTest(unittest.TestCase):
             self.assertEqual(steps[-1]["concurrency"], 4)
             # Everything before the group (docs, api, siblings) stays sequential and first.
             self.assertTrue(all("task" in step for step in steps[:-1]), name)
-        qa = [step["task"] for step in tasks["qa"]["run"]]
-        self.assertNotIn("health", qa)
-        self.assertIn("validate", qa)
-        # No member health task runs in qa either: each package's `validate` is its only JS check.
-        members = {"app-client/health", "packages/ui/health", "app-admin/health", "app-front/health"}
-        self.assertFalse(members & set(qa), qa)
+        qa = tasks["qa"]["run"]
+        qa_tasks = [step["task"] for step in qa if "task" in step]
+        self.assertEqual(
+            qa_tasks,
+            ["docs/health", "app-api/health", "docs/validate", "app-api/validate", "docs/qa:docs", "docs/qa:northstar"],
+        )
+        self.assertNotIn("validate", qa_tasks)  # root validate would repeat every JavaScript package's validate
+        qa_group = next(step["parallel"] for step in qa if "parallel" in step)
+        self.assertEqual(
+            [member["task"] for member in qa_group],
+            ["app-client/qa", "packages/ui/qa", "app-admin/qa", "app-front/qa"],
+        )
+        self.assertEqual(next(step["concurrency"] for step in qa if "parallel" in step), 4)
+        self.assertEqual(len([member for member in qa_group if member["task"].endswith("/qa")]), 4)
 
     def test_unknown_test_inputs_make_dev_test_refuse_instead_of_guessing(self) -> None:
         typo = self.fixture(inputs={**self.PROFILE_INPUTS, "profiles.test_services": "postgress"}).effective()
@@ -569,6 +727,48 @@ class BootstrapSourcesTest(unittest.TestCase):
         proc = run_effigy(["--repo", str(fx.consumer), "deps:prepare"], fx.consumer)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("unsupported ui setup target", proc.stdout + proc.stderr)
+
+    # 10. Every bundle secret key is an app-process key: `tasks` (plus `rhai`,
+    # and `artifacts` for the object-store pair) and never `containers`. That is
+    # what lets a locked vault start a backing-only stack unattended while the
+    # managed session's task delivery still carries the keys to the API and jobs
+    # processes.
+    APP_SECRET_TARGETS = {
+        "auth_jwt_private_key": ["tasks", "rhai"],
+        "auth_jwt_public_key": ["tasks", "rhai"],
+        "auth_oauth_secret_key": ["tasks", "rhai"],
+        "encryption_key": ["tasks", "rhai"],
+        "ai_router_api_key": ["tasks", "rhai"],
+        "aws_access_key_id": ["tasks", "artifacts", "rhai"],
+        "aws_secret_access_key": ["tasks", "artifacts", "rhai"],
+        "smtp_password": ["tasks"],
+        "auth_google_client_secret": ["tasks"],
+    }
+
+    def test_bundle_secret_keys_never_render_a_containers_target(self) -> None:
+        eff = self.fixture().effective()
+        keys = eff["secrets"]["keys"]
+        for name, targets in self.APP_SECRET_TARGETS.items():
+            self.assertIn(name, keys, name)
+            self.assertEqual(keys[name]["targets"], targets, name)
+        for name, declaration in keys.items():
+            self.assertNotIn("containers", declaration["targets"], f"`{name}` still targets containers")
+        # Delivery is the session's, not the container's environment: the
+        # containerized dev session must still require secrets so its tasks get them.
+        self.assertEqual(eff["tasks"]["dev"]["secrets"], "required")
+
+    # 10a. A consumer `[secrets.keys.*]` override keeps its own targets; the
+    # bundle only declares the shared contract and never puts `containers` back.
+    def test_consumer_secret_key_override_keeps_its_own_targets(self) -> None:
+        extra = (
+            "\n[secrets.keys.encryption_key]\nrequired = false\n"
+            'targets = ["tasks", "containers", "rhai"]\n'
+            'description = "consumer override"\n'
+        )
+        keys = self.fixture(extra_toml=extra).effective()["secrets"]["keys"]
+        self.assertEqual(keys["encryption_key"]["targets"], ["tasks", "containers", "rhai"])
+        self.assertEqual(keys["encryption_key"]["description"], "consumer override")
+        self.assertEqual(keys["auth_jwt_private_key"]["targets"], ["tasks", "rhai"])
 
 
 if __name__ == "__main__":

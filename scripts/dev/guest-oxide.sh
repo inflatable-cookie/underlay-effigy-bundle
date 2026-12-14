@@ -5,15 +5,15 @@ rust_workspace=$1
 shift
 
 # Pin the guest binary independently of the host's Oxide installation.
-version=v0.4.0
+version=v0.9.8
 case "$(uname -s):$(uname -m)" in
     Linux:aarch64|Linux:arm64)
         target=aarch64-unknown-linux-gnu
-        checksum=6e2b1e884fa77c20abdbdcee07e5c3b50b7972bbb82e77874fc183f53a112d47
+        checksum=78b5da8f2456b6dd1456ffb4b256a46008dbe1b3ce3cd04ba0f752d97e22fcde
         ;;
     Linux:x86_64)
         target=x86_64-unknown-linux-gnu
-        checksum=bce7ee30942e66c7b931f047257d2b759dff8f3e643ea90a678737f04d401582
+        checksum=6c6599b8684fb639187d2349abeea5b439a064f040b9810027f409fb701a7724
         ;;
     *)
         printf '%s\n' 'Underlay workspace Rust workloads require a Linux arm64 or x86_64 guest.' >&2
@@ -47,4 +47,18 @@ mkdir -p "$bin_dir"
 ) 9>"$bin_dir/provision.lock"
 
 export PATH="$bin_dir:$PATH"
+
+# Browser-facing presigned and public object URLs need the checkout's effective
+# S3 origin: a linked worktree scopes the declared gateway name. Read it from
+# the supported guest host map. Without a readable map (an Effigy that predates
+# effigy#1340), keep the declared value and say so.
+if [ -n "${EFFIGY_PROFILE_S3_PUBLIC_URL:-}" ]; then
+    guest_hosts="$(dirname "$0")/guest-hosts.mjs"
+    if effective_s3=$(bun "$guest_hosts" s3-origin "$EFFIGY_PROFILE_S3_PUBLIC_URL"); then
+        export EFFIGY_PROFILE_S3_PUBLIC_URL="$effective_s3"
+    else
+        printf '%s\n' '[warn] keeping declared EFFIGY_PROFILE_S3_PUBLIC_URL: effective origin unavailable in this guest' >&2
+    fi
+fi
+
 exec effigy "$@"

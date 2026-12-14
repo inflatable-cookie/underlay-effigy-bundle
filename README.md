@@ -173,20 +173,70 @@ Consumers with `profiles.enabled = true` see these without setting any new input
 - The managed hybrid sessions let Effigy own their environments and show host
   process logs. Stop through the managed selector to leave a borrowed stack
   running. Use the standalone down path when there is no session to stop.
+- The bundle's own secret keys no longer carry the `containers` target, so a
+  locked vault does not block a backing-only `effigy container up --detach` or
+  the DB auto-start behind a DB-backed selector. App secrets still reach the API
+  and jobs processes, now through the managed session's task delivery. Stop the
+  stack before you sync (see [Refreshing the locked bundle](#refreshing-the-locked-bundle)).
+- The whole-stack container sessions (`dev`/`dev:container` and
+  `dev:container:release`) set `health_wait` without `health_wait_timeout_secs`,
+  so a consumer override of `health_wait = false` composes instead of being
+  refused; the readiness wait uses Effigy's default timeout. A consumer that
+  needs a longer window sets both fields explicitly. Their UI setup steps
+  reference the internal guest preparation tasks directly instead of shelling
+  out through re-resolvable selectors. Pane setup steps execute inside the
+  container, so a consumer session override must keep host-only preparation
+  out of those slots (a host-only task there fails the session start); host
+  preparation belongs in bootstrap setup and host tasks.
+- The whole-stack container sessions' Rust workloads now receive the
+  hybrid profile's service-connection settings as task env on the internal
+  guest tasks (`workspace:rust:api`, `workspace:rust:jobs`): `DATABASE_URL`
+  at the plain `postgres` service name, `SMTP_HOST=mailpit` with port 1025,
+  `EFFIGY_PROFILE_S3_ENDPOINT=http://silo:9000`, `EFFIGY_PROFILE_BUCKET`,
+  the declared gateway S3 public URL, and hybrid's S3 credentials
+  (`minioadmin`/`minioadmin`, metadata lookup disabled). Environment wins over a
+  consumer's committed `config/effigy.toml`, so a linked worktree (whose
+  container DNS is scoped to its own base domain) starts the API instead
+  of failing DNS on the declared `postgres.<host>` URL. Browser-facing
+  origins are unchanged. The container S3 public URL is the checkout's
+  effective origin: `guest-oxide.sh` reads it from the guest's
+  `effigy container hosts --json` (effigy#1340), so a linked worktree's
+  presigned and public object URLs use the scoped name. An Effigy without
+  that command keeps the declared name and logs a warning. A consumer
+  session override that replaces the API/jobs panes with its own tasks does
+  not pass through these guest tasks, so it supplies its own service env on
+  those tasks instead.
+- The whole-stack container sessions' front and admin dev panes run the
+  consumer's dev task through `scripts/dev/guest-ui-dev.sh`. The wrapper
+  exports the checkout's effective app hostnames, read from the guest host
+  map, as the comma-separated `EFFIGY_PROFILE_ALLOWED_HOSTS` bundle contract.
+  Consumer dev-server configs must read this variable and add its hostnames to
+  their allowed-host list alongside the declared hosts. The pane resolves its
+  consumer selector at run time, as the Rust panes already do; its setup slot
+  is unchanged. Without the host map the pane starts as before and logs a
+  warning. Hybrid's managed Vite listener already allows its effective host.
 
 Everything else in this release is opt-in: `profiles.test_services`,
 `profiles.test_database` and `checks.parallel` keep today's behaviour until set.
 
+### Refreshing the locked bundle
+
 On an existing checkout, refresh the locked bundle before you set or check a
 new input. Pulling the consumer repo does not move its locked bundle, and
 `stale: false` only means the declaration matches the lock. With Effigy 0.18.3
-or later, on the host:
+or later, on the host — and with the stack stopped, because a stack retargeted
+while it runs can keep its old `runtime.env`/`runtime.json` mounted (see
+[retargeting a running stack](docs/knowledge/contracts/dev-secrets.md#retargeting-a-running-stack)):
 
 ```sh
+effigy container down      # or `effigy dev:down` for a hybrid session
 effigy bundle sync
 effigy bundle inspect     # confirm 13859e4e or a descendant
 effigy dev:test --help
 ```
+
+Newer Effigy refuses a retargeted-but-running reapply with that guidance
+(Effigy #1332); the published 0.18.3 does not, so stop the stack yourself.
 
 ### Test stack
 
@@ -241,10 +291,15 @@ Root `health` and `validate` then run the `client`, `ui`, `admin` and `front`
 catalogs together (one `parallel` step, every member runs, a failing member
 fails the task) after the docs, sibling and API checks. Set it only when those
 catalogs do not need one another's build output and each package's `validate`
-includes its `health` checks: `qa` then runs `docs` and `api` health once and
-the JavaScript catalogs once, through `validate`. Standalone `health` and
-`validate` stay complete. Each package's own tasks (config generation, `sync`,
-`svelte-check`) are the consumer's.
+includes its `health` checks. Root `qa` keeps sibling, docs and API checks at
+the root, then runs each JavaScript package's `qa` selector in parallel. Each
+JavaScript package must expose a `qa` selector, which must run its own
+`validate` and add package QA-only work such as a production build. This lets
+root `qa` include those checks without running package validation twice.
+Standalone `health` and `validate` stay complete. With `checks.parallel`
+omitted or false, root `qa` keeps its current
+`health` plus `validate` composition; consumers without package `qa` selectors
+can leave the option off.
 
 ## Development profile tooling
 
@@ -324,8 +379,33 @@ The bundle declares the shared Underlay runtime secret contract, including:
 - `encryption_key`
 - `aws_access_key_id`
 - `aws_secret_access_key`
+- `ai_router_api_key`
 - `smtp_password`
 - `auth_google_client_secret`
+
+Every one of them belongs to an app process. No backing service or container
+entrypoint reads them: Silo uses its fixed `minioadmin` credentials, the
+bucket/CORS bootstrap script reads no vault key, Mailpit takes unauthenticated
+mail, and the workspace container runs `sleep infinity`. They are therefore
+declared with `tasks` (plus `rhai`, and `artifacts` for the object-store pair)
+and never with `containers`.
+
+That is how they reach the app: the managed dev session delivers a task's
+targeted secrets to that task's process, so `dev:container` and
+`dev:container:release` — including the nested build and the API and jobs
+children — hand every key to the API and jobs processes through task delivery,
+not through the container environment. Container PID 1 and the backing services
+get none of them, so a locked vault no longer blocks `effigy container up
+--detach` or the DB auto-start behind a DB-backed selector. A `secrets =
+"required"` session still refuses before it starts while the vault is locked or
+holds a lone JWT half. The hybrid profiles are unchanged: their host processes
+run as ordinary tasks and keep receiving the same keys.
+
+A consumer `[secrets.keys.<name>]` override keeps its own targets. The bundle
+declares only the shared contract, so a consumer that needs one of these keys in
+a container entrypoint adds `containers` in its own declaration; the bundle
+does not put it back. The full table and the reasoning are in the
+[dev secrets contract](docs/knowledge/contracts/dev-secrets.md#targets-app-secrets-ride-the-sessions-task-delivery).
 
 App-specific secrets should stay in the consuming repo.
 
@@ -391,6 +471,6 @@ to your own hook still works, but it replaces the bundle generator, so nothing
 runs `secrets:generate-extra`. Effigy prints no warning. To keep the bundle keys
 and add your own, drop the override and set `generate_extra`.
 
-The hook's ordering, failure recovery and the container-target request to Effigy
-are in [dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check
-the hook with `effigy proof:secrets-generate`.
+The hook's ordering and failure recovery are in
+[dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check the hook
+with `effigy proof:secrets-generate`.

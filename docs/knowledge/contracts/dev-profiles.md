@@ -243,6 +243,73 @@ container session is available as `dev:container`. With the default
 `profiles.dev = "container"`, the managed hybrid selector is
 `dev:hybrid:session`.
 
+### Container session composition
+
+The whole-stack session (`dev`, or `dev:container` when the hybrid profile is
+the default, plus `dev:container:release`) composes with consumer overrides by
+Effigy's bundle merge: bundle task fields fill in whatever the consumer leaves
+unset, key by key. Two consequences follow. First, the bundle never emits one
+half of a coupled pair on an overridable task: the session sets `health_wait`
+without `health_wait_timeout_secs`, so a consumer that turns the wait off with
+a bare `health_wait = false` inherits no stranded timeout (Effigy refuses the
+pair), and a consumer that needs a non-default window sets both fields together.
+Second, pane setup steps run in the guest, so they reference only the
+bundle-internal guest tasks (`workspace:front:prepare`,
+`workspace:admin:prepare`, `workspace:rust:api`, `workspace:rust:jobs`) by
+direct task reference, never through a re-resolvable selector and never a
+consumer-overridable preparation task. The runner routes the rendered setup
+through `container shell`, so a setup step that resolves to a nested `effigy`
+invocation executes it in the guest: a sequence-run task reference becomes
+exactly such an invocation. A consumer preparation that must run on the host
+(for example a host-only `workspace:js:prepare` that installs into the
+checkout) cannot run in those slots; the guest refuses it live (``runs on
+the host (`run_in = "host"`)`` then ``setup exited 1``) and the session
+fails to start. Host preparation belongs in bootstrap setup and host tasks,
+before the session enters the guest.
+
+The Rust panes enter through the internal `workspace:rust:api` and
+`workspace:rust:jobs` guest tasks, and those tasks carry the container
+mode's service-connection env: `DATABASE_URL`, `SMTP_HOST`/`SMTP_PORT`,
+`EFFIGY_PROFILE_BUCKET`, `EFFIGY_PROFILE_S3_ENDPOINT` and
+`EFFIGY_PROFILE_S3_PUBLIC_URL`, rendered by `export.toml` and mirrored by
+`profile_env.container_environment` (the fixture tests pin the two
+together). Server-side addresses use the plain Compose service names
+(`postgres`, `mailpit`, `silo`), which resolve in every checkout. A linked
+worktree scopes its container DNS to its own base domain
+(`<host>` declared, `acme-w<key>.test` effective), so a consumer's
+committed `postgres.<host>` config URL does not resolve inside the guest
+and the API exits on first database contact; the environment wins over
+that config. This is the same variable set and credentials hybrid's
+`app_environment` supplies, addressed by service name instead of
+published loopback port, including its S3 credentials (`minioadmin` and
+metadata lookup disabled, the same values the vault generator stores).
+The S3 public URL is the declared gateway name in this rendered set, the
+baseline the guest wrapper starts from. `scripts/dev/guest-oxide.sh` replaces
+it inside the guest with the checkout's effective origin, read from the
+read-only `effigy container [<name>] hosts --json` (Effigy#1340, which
+resolves inside the guest and reads the masked host state for inspection
+only). A linked worktree's browser-facing presigned and public object URLs
+therefore use the scoped name. Effigy exports effective public URLs only to
+host-process dependents otherwise, and the guest-readable workspace context is
+Effigy's private wire schema, which the bundle does not parse. An Effigy
+without the command keeps the declared name and logs a warning. Session-level task env does
+not reach the panes (Effigy folds env into the rendered pane tasks, not
+the session), which is why the env sits on the guest tasks. A consumer
+session override that replaces the API/jobs panes with its own tasks
+bypasses these guest tasks and supplies its own service env there.
+
+The Rust panes take Oxide from the bundle's pin, not from the image or the
+host: `scripts/dev/guest-oxide.sh` verifies the release archive against its
+published SHA-256 sums and provisions
+`${XDG_CACHE_HOME:-$HOME/.cache}/underlay/oxide/<version>/<target>` in the
+guest. The pin is v0.9.8. Oxide creates its default build pool on the first
+leased command at `$XDG_CACHE_HOME/oxide/build-pool` (or
+`~/.cache/oxide/build-pool`); the bundle leaves `OXIDE_POOL` unset, so that
+path must be writable and on a filesystem with at least 20 GiB free. A cold
+workspace's first API build outlasts the session's default 60s health window
+(409s on the 2026-12-13 proof), so the session's default readiness wait is
+short for a fresh guest.
+
 ### Release modes
 
 Operator ruling (2026-10-19): two release twins test the Svelte front and
@@ -263,8 +330,13 @@ run as in their dev twins.
 
 The container API and jobs panes provision a checksum-verified Linux Oxide
 binary and initialize the API workspace toolchain under a shared lock. They
-release the lock before starting the workloads. Container sessions allow up
-to 15 minutes for cold-build readiness. Hybrid panes use the host toolchain.
+release the lock before starting the workloads. Container sessions wait for
+readiness with Effigy's default timeout: the session sets `health_wait` but no
+explicit `health_wait_timeout_secs`, because bundle task fields merge key by key
+into a consumer override and an inherited timeout would strand a consumer that
+turns the wait off with a bare `health_wait = false` (Effigy refuses the pair).
+A consumer that needs a non-default window sets both fields explicitly together.
+Hybrid panes use the host toolchain.
 
 The release server runs Vite's full app builder in watch mode. Container
 release builds poll source files so edits on the host reach the guest watcher.
@@ -335,6 +407,20 @@ secrets do not reach composed child tasks.
   `EFFIGY_PROFILE_S3_PUBLIC_URL`. Until an app maps those onto its own
   settings, its S3 client cannot reach the profile store from the host
   (Reference logs a non-fatal bucket reconcile warning).
+- Container mode's S3 public URL is the checkout's effective origin: in a
+  linked worktree, browser-facing presigned and public object URLs use the
+  scoped name, read from the guest's `effigy container hosts --json`.
+  Server-side calls use `http://silo:9000` and are unaffected. An Effigy that
+  predates effigy#1340 keeps the declared `s3.<host>` name and logs a warning.
+  The bundle does not parse Effigy's private workspace-context schema.
+- Container front and admin wrappers export the checkout's effective app
+  hostnames as the comma-separated `EFFIGY_PROFILE_ALLOWED_HOSTS` bundle
+  contract. Consumer dev-server configs must read this variable and add its
+  hostnames to their allowed-host list alongside the declared names. The
+  wrapper reads the effective names from `effigy container hosts --json`; when
+  that map is unavailable, the pane keeps its declared-host behavior and logs
+  a warning. Underlay Reference's front and admin Vite configs consume this
+  contract.
 - Reference's config discovery looks only in `./config` and `../config`, so
   its monorepo API falls back to code defaults in both container and hybrid
   mode; the supplied environment covers the runtime-critical values.

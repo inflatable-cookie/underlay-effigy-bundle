@@ -303,7 +303,7 @@ example = "acme_test"
 [[inputs]]
 name = "checks.parallel"
 type = "bool"
-description = "Run the independent JavaScript catalogs (client, ui, admin, front) of the root `health` and `validate` concurrently instead of in sequence, and have `qa` run each of them once through `validate`. Set it only when those catalogs do not depend on one another's build output and each `validate` includes its `health` checks. Standalone `health` and `validate` stay complete and a failing member still fails the task. Omitted or false keeps the sequential tasks unchanged."
+description = "Run the independent JavaScript catalogs (client, ui, admin, front) of the root `health` and `validate` concurrently instead of in sequence. In root `qa`, keep sibling, docs and API checks at the root and run each JavaScript package's `qa` selector concurrently; each package `qa` must run its `validate` and any package QA-only checks. Set it only when those catalogs do not depend on one another's build output and each `validate` includes its `health` checks. Standalone `health` and `validate` stay complete and a failing member still fails the task. Omitted or false keeps the existing root `qa` composition."
 default = false
 
 [[inputs]]

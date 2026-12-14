@@ -387,6 +387,74 @@ class DevTestCycleTest(unittest.TestCase):
             self.assertNotIn(name, env)
 
 
+class ContainerEnvironmentTest(unittest.TestCase):
+    def test_plain_service_names_and_the_hybrid_credentials(self) -> None:
+        env = profile_env.container_environment("acme", "acme-media", "https://s3.acme.test")
+        self.assertEqual(env, {
+            "DATABASE_URL": "postgres://postgres:secret@postgres:5432/acme",
+            "SMTP_HOST": "mailpit",
+            "SMTP_PORT": "1025",
+            "EFFIGY_PROFILE_BUCKET": "acme-media",
+            "EFFIGY_PROFILE_S3_ENDPOINT": "http://silo:9000",
+            "EFFIGY_PROFILE_S3_PUBLIC_URL": "https://s3.acme.test",
+            "AWS_ACCESS_KEY_ID": "minioadmin",
+            "AWS_SECRET_ACCESS_KEY": "minioadmin",
+            "AWS_EC2_METADATA_DISABLED": "true",
+        })
+        # Every server-side address is a plain Compose service name, so it
+        # resolves in a linked worktree whose DNS is scoped to its own base
+        # domain; only the browser-facing public URL carries a `.test` name.
+        for key, value in env.items():
+            if key != "EFFIGY_PROFILE_S3_PUBLIC_URL":
+                self.assertNotIn(".test", value, key)
+                self.assertNotIn("127.0.0.1", value, key)
+
+    def test_matches_hybrid_service_subset_except_allowlisted_addressing(self) -> None:
+        # Derived from the hybrid twin, not from container_environment: a new
+        # service variable in app_environment fails here until it is either
+        # mirrored or allowlisted below with its reason.
+        from urllib.parse import urlsplit
+
+        hybrid = profile_env.app_environment(report("-w1234abcd"), STATUS, DECLARED, "acme")
+        container = profile_env.container_environment("acme", "acme-media", "https://s3.acme.test")
+        service_keys = {
+            "DATABASE_URL", "SMTP_HOST", "SMTP_PORT",
+            "EFFIGY_PROFILE_S3_ENDPOINT", "EFFIGY_PROFILE_S3_PUBLIC_URL",
+            "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED",
+        }
+        public_keys = {
+            "CORS_ORIGINS", "COOKIE_DOMAIN",
+            "EFFIGY_PROFILE_API_PUBLIC_URL", "EFFIGY_PROFILE_FRONT_PUBLIC_URL",
+            "EFFIGY_PROFILE_ADMIN_PUBLIC_URL", "EFFIGY_PROFILE_GATEWAY_HTTPS_PORT",
+        }
+        self.assertEqual(set(hybrid), service_keys | public_keys)
+        # EFFIGY_PROFILE_BUCKET is the one container-only key: hybrid carries
+        # it in host-process env, container mode carries it on the guest tasks.
+        self.assertEqual(set(container) - {"EFFIGY_PROFILE_BUCKET"}, service_keys)
+        # Credentials are identical, not merely present.
+        identical = {key for key in service_keys if container[key] == hybrid[key]}
+        self.assertEqual(identical, {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_EC2_METADATA_DISABLED"})
+        # Allowlisted addressing differences: same scheme, credentials,
+        # database and catalog ports; plain service names instead of
+        # published loopback ports.
+        hybrid_db, container_db = urlsplit(hybrid["DATABASE_URL"]), urlsplit(container["DATABASE_URL"])
+        self.assertEqual(
+            (container_db.username, container_db.password, container_db.path),
+            (hybrid_db.username, hybrid_db.password, hybrid_db.path),
+        )
+        self.assertEqual((container_db.hostname, container_db.port), ("postgres", profile_env.POSTGRES_PORT))
+        self.assertEqual(hybrid_db.hostname, "127.0.0.1")
+        self.assertEqual((container["SMTP_HOST"], container["SMTP_PORT"]), ("mailpit", str(profile_env.SMTP_PORT)))
+        self.assertEqual(hybrid["SMTP_HOST"], "127.0.0.1")
+        self.assertEqual(container["EFFIGY_PROFILE_S3_ENDPOINT"], f"http://silo:{profile_env.S3_PORT}")
+        self.assertTrue(hybrid["EFFIGY_PROFILE_S3_ENDPOINT"].startswith("http://127.0.0.1:"))
+        # Allowlisted public-name difference: hybrid takes the effective
+        # scoped origin; the container baseline is the declared name, which
+        # guest-oxide.sh replaces with the guest's effective origin (effigy#1340).
+        self.assertEqual(hybrid["EFFIGY_PROFILE_S3_PUBLIC_URL"], "https://s3.acme-w1234abcd.test")
+        self.assertEqual(container["EFFIGY_PROFILE_S3_PUBLIC_URL"], "https://s3.acme.test")
+
+
 class DatabaseEnvironmentTest(unittest.TestCase):
     def test_database_only_environment_is_the_database_url_alone(self) -> None:
         self.assertEqual(

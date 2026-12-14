@@ -130,6 +130,17 @@ routes = [
   { domain = "silo.{{ inputs.host }}", tls = true, port = 9001, service = "silo" },
 ]
 
+# These keys belong to the app processes (API, jobs, front/admin build, or the
+# generator script), not to any backing service or container entrypoint. Their
+# targets say so: `tasks` delivers them to a task's process through the managed
+# session's task secrets, and `rhai` lets the generator and the bootstrap scripts
+# read and write them. Without `containers`, a locked vault no longer gates a
+# backing-only `effigy container up` (or its DB auto-start), so an unattended
+# stack starts while the app secrets stay locked.
+#
+# A consumer `[secrets.keys.<name>]` override keeps its own targets: the bundle
+# only declares the shared runtime contract, and a consumer that needs a key in
+# a container entrypoint adds `containers` there itself.
 [secrets]
 backend = "effigy-vault"
 
@@ -139,47 +150,47 @@ generate = { rhai = "{{ bundle.root }}/scripts/generate-dev-secrets.rhai", run_i
 
 [secrets.keys.auth_jwt_private_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "JWT signing private key for local/API runtime."
 
 [secrets.keys.auth_jwt_public_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "JWT verification public key paired with AUTH_JWT_PRIVATE_KEY."
 
 [secrets.keys.auth_oauth_secret_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "OAuth refresh-token encryption key."
 
 [secrets.keys.encryption_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "Application encryption key for local/API runtime."
 
 [secrets.keys.aws_access_key_id]
 required = false
-targets = ["tasks", "containers", "artifacts", "rhai"]
+targets = ["tasks", "artifacts", "rhai"]
 description = "S3-compatible object-store access key id for media state/artifact workflows."
 
 [secrets.keys.aws_secret_access_key]
 required = false
-targets = ["tasks", "containers", "artifacts", "rhai"]
+targets = ["tasks", "artifacts", "rhai"]
 description = "S3-compatible object-store secret access key for media state/artifact workflows."
 
 [secrets.keys.ai_router_api_key]
 required = false
-targets = ["tasks", "containers", "rhai"]
+targets = ["tasks", "rhai"]
 description = "AI router API key when the AI runtime is enabled."
 
 [secrets.keys.smtp_password]
 required = false
-targets = ["tasks", "containers"]
+targets = ["tasks"]
 description = "SMTP password when real email delivery is enabled."
 
 [secrets.keys.auth_google_client_secret]
 required = false
-targets = ["tasks", "containers"]
+targets = ["tasks"]
 description = "Google OAuth client secret when Google login is enabled."
 
 # The bundle's `[secrets.vault].generate` hook (scripts/generate-dev-secrets.rhai)
@@ -265,17 +276,28 @@ run = [
   { task = "{{ sel_front }}/validate" },
 {% endif %}]
 
-# With `checks.parallel`, each JavaScript package's `validate` runs its
-# `health` checks too, so `qa` runs them once, through `validate`, instead of
-# once for `health` and again for `validate`. Standalone `health` stays complete.
+# With `checks.parallel`, each JavaScript package's `qa` owns its validate and
+# QA-only steps. Keep sibling, docs and API checks at the root, and run the
+# package QA selectors together so `qa` does not repeat their validate steps.
+# Standalone `health` and `validate` stay complete.
 [tasks.qa]
 group = "Validation"
-description = "Run full health, validation, and docs QA checks"
+description = "Run full health, validation, package QA, and docs QA checks"
 run = [
 {% if inputs.checks.parallel %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/health" },
 {% endif %}  { task = "{{ sel_api }}/health" },
+{% if inputs.sources.siblings %}  { task = "underlay/validate" },
+{% endif %}{% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/validate" },
+{% endif %}  { task = "{{ sel_api }}/validate" },
+  { parallel = [
+      { task = "{{ sel_client }}/qa" },
+{% if inputs.dirs.ui %}      { task = "{{ sel_ui }}/qa" },
+{% endif %}      { task = "{{ sel_admin }}/qa" },
+      { task = "{{ sel_front }}/qa" },
+    ], concurrency = {{ 4 if inputs.dirs.ui else 3 }} },
 {% else %}  { task = "health" },
-{% endif %}  { task = "validate" },
+  { task = "validate" },
+{% endif %}
 {% if inputs.dirs.docs %}  { task = "{{ sel_docs }}/qa:docs" },
   { task = "{{ sel_docs }}/qa:northstar" },
 {% endif %}]
@@ -283,8 +305,34 @@ run = [
 {% set hybrid_default = inputs.profiles.enabled and inputs.profiles.dev == "hybrid" %}
 # Managed panes enter the guest through ordinary task selectors. Resolve bundle
 # paths there so setup and the release server use the mounted Git bundle.
+# Pane setup steps run in the guest, so they reference the internal
+# `workspace:<pane>:prepare` tasks directly (`{ task = ... }`, resolved at plan
+# time) instead of shelling out through `effigy <selector>`. A selector would
+# re-resolve through consumer catalogs at run time, where a consumer override
+# can substitute a host-only task (for example a consumer `workspace:js:prepare`
+# that installs into the checkout) that cannot run in the guest. Host-side
+# preparation belongs in bootstrap setup and host tasks, not in these slots.
+# The session sets `health_wait` without `health_wait_timeout_secs` on purpose:
+# bundle task fields merge key by key into a consumer override, so an inherited
+# timeout would strand a consumer that turns the wait off with a bare
+# `health_wait = false` (Effigy refuses the pair). A consumer that needs a
+# non-default window sets both fields explicitly.
 {% set ui_setup_args %}"{{ inputs.dirs.front or '' }}" "{{ inputs.dirs.admin or '' }}" "{{ inputs.dirs.client or '' }}" "{{ inputs.dirs.ui or '' }}" "{% if inputs.sources.siblings %}{{ inputs.sources.underlay or '../underlay' }}{% endif %}" "{% if inputs.sources.siblings %}{{ inputs.sources.poodle or '../poodle' }}{% endif %}"{% endset %}
 {% set container_ui = [("front", inputs.dirs.front or "app-front", inputs.front_port, 6, 1), ("admin", inputs.dirs.admin or "app-admin", inputs.admin_port, 5, 2)] %}
+{# Service connections for the in-container Rust workloads, mirroring the
+   hybrid profile's `app_environment` service subset in profile_env.py
+   (pinned together by the fixture tests). Plain Compose service names
+   resolve in every checkout: a linked worktree scopes container DNS to its
+   own base domain, so the declared `postgres.<host>` name in a consumer's
+   committed config does not resolve inside the guest. The S3 public URL is
+   the declared gateway name here; `guest-oxide.sh` swaps in this checkout's
+   effective origin from the guest's `container hosts --json` (effigy#1340),
+   so linked-worktree presigned URLs use the scoped name. Browser origins
+   are unchanged. #}
+{% set container_app_hosts %}"{{ route_domain(inputs.host, inputs.routes.api, 'api') }}" "{{ route_domain(inputs.host, inputs.routes.front, '') }}" "{{ route_domain(inputs.host, inputs.routes.admin, 'admin') }}"{% endset %}
+{% set container_raw_project = inputs.project_name or resolved_project_name %}
+{% set container_bucket = (container_raw_project[:-4] if container_raw_project[-4:] == "-dev" else container_raw_project) ~ "-media" %}
+{% set container_env %}DATABASE_URL = "postgres://postgres:secret@postgres:5432/{{ inputs.databases|first }}", SMTP_HOST = "mailpit", SMTP_PORT = "1025", EFFIGY_PROFILE_BUCKET = "{{ container_bucket }}", EFFIGY_PROFILE_S3_ENDPOINT = "http://silo:9000", EFFIGY_PROFILE_S3_PUBLIC_URL = "https://{{ route_domain(inputs.host, inputs.routes.s3, 's3') }}", AWS_ACCESS_KEY_ID = "minioadmin", AWS_SECRET_ACCESS_KEY = "minioadmin", AWS_EC2_METADATA_DISABLED = "true"{% endset %}
 {% for app in container_ui %}[tasks."workspace:{{ app[0] }}:prepare"]
 visibility = "internal"
 run_in = "either"
@@ -299,6 +347,7 @@ run = 'cd {repo}/{{ app[1] }} && exec env ENVIRONMENT=effigy bun "{{ bundle.root
 visibility = "internal"
 run_in = "either"
 run = 'cd {repo} && exec sh "{{ bundle.root }}/scripts/dev/guest-oxide.sh" "{{ inputs.dirs.api or "app-api" }}" "{{ sel_api }}/{{ workload }}"'
+env = { {{ container_env }} }
 
 {% endfor %}# The whole-stack container session. It is `dev` unless the consumer makes
 # the hybrid profile its default, in which case it stays as `dev:container`.
@@ -310,10 +359,9 @@ container_lifecycle = true
 secrets = "required"
 gateway = true
 health_wait = true
-health_wait_timeout_secs = 900
 concurrent = [
-  { name = "front", task = "{{ sel_front }}/dev", setup = [{ run = "cd {repo} && effigy workspace:front:prepare" }], start = 6, tab = 1 },
-  { name = "admin", task = "{{ sel_admin }}/dev", setup = [{ run = "cd {repo} && effigy workspace:admin:prepare" }], start = 5, tab = 2 },
+  { name = "front", run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-ui-dev.sh" "{{ sel_front }}/dev" {{ container_app_hosts }}', setup = [{ task = "workspace:front:prepare" }], start = 6, tab = 1 },
+  { name = "admin", run = 'exec sh "{{ bundle.root }}/scripts/dev/guest-ui-dev.sh" "{{ sel_admin }}/dev" {{ container_app_hosts }}', setup = [{ task = "workspace:admin:prepare" }], start = 5, tab = 2 },
   { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
   { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
@@ -332,9 +380,8 @@ container_lifecycle = true
 secrets = "required"
 gateway = true
 health_wait = true
-health_wait_timeout_secs = 900
 concurrent = [
-{% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ run = "cd {repo} && effigy workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
+{% for app in container_ui %}  { name = "{{ app[0] }}", run = "effigy workspace:{{ app[0] }}:release", setup = [{ task = "workspace:{{ app[0] }}:prepare" }], start = {{ app[3] }}, tab = {{ app[4] }} },
 {% endfor %}  { name = "api", run = "effigy workspace:rust:api", start = 4, tab = 3 },
   { name = "jobs", run = "effigy workspace:rust:jobs", start = 3, tab = 4, after = ["environment"] },
   { role = "shell", service = "{{ inputs.workspace_service_name }}", start = 2, tab = 5 },
