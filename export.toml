@@ -1,5 +1,5 @@
 [manifest]
-minimum_effigy_version = "0.18.3"
+minimum_effigy_version = "0.19.0"
 extend = ["secrets"]
 
 {% set resolved_project_name = inputs.project_name or inputs.workspace_subdir ~ "-" ~ bundle.name %}
@@ -705,7 +705,7 @@ path = "{% if inputs.sources.poodle %}{{ inputs.sources.poodle }}{% else %}../po
 # this list whole. `start` is inherited unless the consumer sets its own.
 [bootstrap]
 setup = [
-  "secrets init",
+  "secrets init --if-missing",
   "container up --detach",
   "silo:reconcile",
 {% if inputs.workspace.js_root %}  "workspace:js:prepare",

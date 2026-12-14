@@ -9,11 +9,17 @@ The shared secret keys are declared in `export.toml`; usage is in the
 
 - Effigy runs `[secrets.vault].generate` from `effigy secrets init`, and from a
   `secrets = "required"` task when the local vault is missing or incomplete.
+- Bootstrap uses `secrets init --if-missing`: it creates a missing vault, does
+  nothing when a valid vault exists, and fails closed for an unreadable or
+  corrupt vault. Published Effigy v0.18.3 rejects the flag as an unknown
+  argument (exit 2); the bundle requires Effigy v0.19.0, the first published
+  release with the flag. A floating bundle source on Effigy v0.18.3 selects
+  the `v0.18.3` compatibility tag until upgrade.
 - The bundle hook is `scripts/generate-dev-secrets.rhai`, a single rhai step on
   the host. It stores each generated key that is missing; existing values stay.
 - Neither entry point forwards arguments to the hook: `effigy secrets init`
-  takes no extra flags, and a required task never passes its own arguments
-  down. The hook therefore always runs without `--force`.
+  does not pass its CLI flags to the hook, and a required task never passes its
+  own arguments down. The hook therefore always runs without `--force`.
 - After storing its keys, the bundle generator calls the
   `secrets:generate-extra` task (`task::run`) with its own `args`, so flags
   reach the consumer's extra script as `args` there too.
