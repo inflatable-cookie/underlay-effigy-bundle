@@ -64,9 +64,16 @@ siblings = false
 
 ```toml
 [bootstrap]
-setup = ["secrets init", "container up --detach", "minio:reconcile", "deps:prepare"]
+setup = ["secrets init --if-missing", "container up --detach", "minio:reconcile", "deps:prepare"]
 start = "dev"
 ```
+
+`secrets init --if-missing` creates the vault when it is missing and is a no-op
+when a valid vault already exists, so `effigy bootstrap` can be rerun without
+replacing the vault. Effigy builds without this flag stop setup with an
+`unknown argument` error. Published Effigy v0.18.3 does not include the flag;
+the minimum version stays at 0.18.3 until an Effigy release with the flag is
+available.
 
 - `deps:prepare` replaces the retired `bootstrap deps sync`. It hydrates the
   sibling checkouts, client, ui, front and admin with the same fingerprinted
@@ -75,7 +82,7 @@ start = "dev"
   `workspace:js:prepare` (one frozen root install) instead.
 - A consumer `[bootstrap].setup` replaces the bundle list whole. Effigy never
   concatenates the two. Write the full order you want, for example
-  `setup = ["secrets init", "bootstrap:state"]`.
+  `setup = ["secrets init --if-missing", "bootstrap:state"]`.
 - `start` is inherited as `"dev"`. A consumer that sets no `start` keeps it.
   `effigy bootstrap --no-start` runs setup and skips start.
 - With `sources.siblings = true`, `[sources.underlay]` and `[sources.poodle]`
@@ -96,7 +103,7 @@ Consumer override: another Underlay commit and a replacement setup list:
 underlay_rev = "<40-character commit>"
 
 [bootstrap]
-setup = ["secrets init", "bootstrap:state"]
+setup = ["secrets init --if-missing", "bootstrap:state"]
 ```
 
 ## Host development profiles (opt-in)
@@ -445,8 +452,9 @@ target. It should keep existing keys on a plain run and rotate them when its
 `args` contain `--force`, the way the bundle generator does.
 
 The full chain is also available on demand as a task, which is the only way
-to pass flags to the generator (`effigy secrets init` takes none, and a
-`secrets = "required"` task never forwards its own arguments to the hook):
+to pass flags to the generator (`effigy secrets init` does not pass its CLI
+flags to the hook, and a `secrets = "required"` task never forwards its own
+arguments to the hook):
 
 ```sh
 effigy secrets:generate-dev-bundle           # refill missing bundle and extra keys
