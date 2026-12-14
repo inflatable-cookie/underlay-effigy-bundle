@@ -4,7 +4,7 @@
 Each scenario writes a nonsecret consumer fixture into a fresh mktemp root,
 points `[bundle].base` at this checkout, and reads Effigy's own surfaces:
 `config --inspect` (effective manifest) and `bootstrap --plan`. Nothing is
-fetched, acquired, installed or started. It needs Effigy 0.18.3 or later on
+fetched, acquired, installed or started. It needs Effigy 0.19.0 or later on
 PATH and fails with the bundle's version-floor refusal otherwise. The one execution is `deps:prepare`
 in a fixture with no package manifests: it proves the rhai helper compiles and
 dispatches, and it has nothing to install.
@@ -708,7 +708,7 @@ run = "cd {repo} && bun install --frozen-lockfile"
     # 8. An explicit bundle source reports the required version on v0.16.0 (the only legacy binary exercised here).
     def test_version_floor_is_declared_and_v016_refuses(self) -> None:
         export = (BUNDLE / "export.toml").read_text(encoding="utf-8")
-        self.assertIn('minimum_effigy_version = "0.18.3"', export)
+        self.assertIn('minimum_effigy_version = "0.19.0"', export)
         self.assertIn('extend = ["secrets"]', export)
         legacy = os.environ.get("EFFIGY_V016_BIN")
         if not legacy:
@@ -716,9 +716,9 @@ run = "cd {repo} && bun install --frozen-lockfile"
         fx = self.fixture()
         proc = subprocess.run([legacy, "--repo", str(fx.consumer), "config", "--inspect"],
                               cwd=fx.consumer, capture_output=True, text=True, timeout=180, check=False)
-        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.18.3 bundle")
+        self.assertNotEqual(proc.returncode, 0, "v0.16.0 accepted the v0.19.0 bundle")
         output = proc.stdout + proc.stderr
-        self.assertIn("0.18.3", output)
+        self.assertIn("0.19.0", output)
         self.assertIn("0.16.0", output)
 
     # 9. One run of deps:prepare in a fixture with no package manifests: compiles and dispatches.

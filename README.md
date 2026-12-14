@@ -17,7 +17,7 @@ databases = ["acme", "acme_test"]
 When `project_name` is omitted, the bundle derives one from
 `<workspace_subdir>-underlay`, for example `acme-underlay`.
 
-Use Effigy 0.18.3 or later for the current bundle. For the behavior on older
+Use Effigy 0.19.0 or later for the current bundle. For the behavior on older
 Effigy versions, see the [bundle release contract](docs/knowledge/contracts/release.md).
 
 ## Inputs
@@ -46,8 +46,6 @@ Optional inputs:
 - `profiles.test_database` — database `dev:test` uses; empty (default) is the
   first entry of `databases`.
 - `checks.parallel` — `false` by default; see [Parallel checks](#parallel-checks).
-
-All three work on any Effigy that meets the current floor, 0.18.3.
 
 For consumers that use released Underlay and Poodle packages, opt out of
 sibling checkouts in the bundle inputs:
@@ -148,11 +146,8 @@ Rust API and jobs are unchanged, and the data is shared with the dev modes.
 - Linked worktrees get their own scoped hostnames, ports and data
   automatically.
 
-Profiles run on the installed Effigy, built from `main` with
-`effigy bootstrap:local`; restart a running shared gateway after installing.
-Native `HOST`/`PORT` managed listeners date from Effigy 0.15; the bundle itself
-now requires Effigy 0.18.3 (older Effigy refuses it or falls back to an older
-bundle tag); the 2026-10-15 qualification used `main` at `e91cd4c`. The app reads its public host,
+Effigy 0.19.0 supports managed hybrid workspaces that share data with the
+container profile. The app reads its public host,
 CORS origins, cookie domain, database and SMTP settings from the environment
 the bundle supplies; object-store settings still come from the app's own
 config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-in-profiles)
@@ -223,7 +218,7 @@ Everything else in this release is opt-in: `profiles.test_services`,
 
 On an existing checkout, refresh the locked bundle before you set or check a
 new input. Pulling the consumer repo does not move its locked bundle, and
-`stale: false` only means the declaration matches the lock. With Effigy 0.18.3
+`stale: false` only means the declaration matches the lock. With Effigy 0.19.0
 or later, on the host — and with the stack stopped, because a stack retargeted
 while it runs can keep its old `runtime.env`/`runtime.json` mounted (see
 [retargeting a running stack](docs/knowledge/contracts/dev-secrets.md#retargeting-a-running-stack)):
@@ -235,8 +230,7 @@ effigy bundle inspect     # confirm 13859e4e or a descendant
 effigy dev:test --help
 ```
 
-Newer Effigy refuses a retargeted-but-running reapply with that guidance
-(Effigy #1332); the published 0.18.3 does not, so stop the stack yourself.
+Effigy 0.19.0 refuses to reapply a retargeted stack while it is running.
 
 ### Test stack
 
@@ -276,9 +270,7 @@ and the `EFFIGY_PROFILE_*` names the bundle declares; it receives no
 (hybrid) is live: the full profile's API shares Effigy's `profile:api` task
 lock with the hybrid API and fails with exit 75 beside it. The stack's own
 `*.test` hostnames keep answering while `dev:test` starts and tears down its
-database, because Effigy 0.18.3 keeps sibling environments' gateway routes
-(0.18.1 and older replace the checkout's route set, which is why the floor is
-0.18.3).
+database. Effigy has kept sibling environments' gateway routes since 0.18.3.
 
 ### Parallel checks
 

@@ -19,7 +19,7 @@ run_in = "host"
 # sources. Fixture-only: consumer checkouts are never read or written.
 [tasks."proof:bootstrap-sources"]
 group = "Validation"
-description = "Verify bundle rendering, bootstrap setup, and pinned source resolution (needs Effigy 0.18.3 or later on PATH)"
+description = "Verify bundle rendering, bootstrap setup, and pinned source resolution (needs Effigy 0.19.0 or later on PATH)"
 run = "python3.11 scripts/bootstrap_sources_test.py"
 run_in = "host"
 
@@ -33,6 +33,6 @@ run_in = "host"
 # required-task startup path. Fixture-only, throwaway passphrase, no containers.
 [tasks."proof:secrets-generate"]
 group = "Validation"
-description = "Verify the dev secret generate hook and its extra generator (fixture-only; needs Effigy 0.18.3 or later on PATH)"
+description = "Verify the dev secret generate hook and its extra generator (fixture-only; needs Effigy 0.19.0 or later on PATH)"
 run = "python3.11 -B scripts/secrets_generate_test.py"
 run_in = "host"

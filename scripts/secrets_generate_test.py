@@ -5,7 +5,7 @@ Each case writes a nonsecret consumer fixture into a fresh mktemp root, points
 `[bundle].base` at this checkout, and runs `effigy secrets init` (or a probe
 task that needs the vault, or the `secrets:generate-dev-bundle` task) there
 with a throwaway passphrase. Nothing starts a
-container or touches a shared engine. It needs Effigy 0.18.3 or later on PATH.
+container or touches a shared engine. It needs Effigy 0.19.0 or later on PATH.
 """
 
 from __future__ import annotations
