@@ -691,7 +691,7 @@ path = "{% if inputs.sources.poodle %}{{ inputs.sources.poodle }}{% else %}../po
 # this list whole. `start` is inherited unless the consumer sets its own.
 [bootstrap]
 setup = [
-  "secrets init",
+  "secrets init --if-missing",
   "container up --detach",
   "silo:reconcile",
 {% if inputs.workspace.js_root %}  "workspace:js:prepare",

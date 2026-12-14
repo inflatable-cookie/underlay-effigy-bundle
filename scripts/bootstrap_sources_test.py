@@ -1,13 +1,14 @@
 #!/usr/bin/env python3.11
 """Render and plan regression for the bootstrap setup and pinned sources.
 
-Each scenario writes a nonsecret consumer fixture into a fresh mktemp root,
-points `[bundle].base` at this checkout, and reads Effigy's own surfaces:
-`config --inspect` (effective manifest) and `bootstrap --plan`. Nothing is
-fetched, acquired, installed or started. It needs Effigy 0.19.0 or later on
-PATH and fails with the bundle's version-floor refusal otherwise. The one execution is `deps:prepare`
-in a fixture with no package manifests: it proves the rhai helper compiles and
-dispatches, and it has nothing to install.
+Each scenario writes a nonsecret consumer fixture into a fresh mktemp root and
+points `[bundle].base` at this checkout. Most read Effigy's `config --inspect`
+and `bootstrap --plan` surfaces. One runs `bootstrap --no-start` twice with a
+throwaway passphrase to prove a missing vault is created and a valid vault is
+preserved. Nothing is fetched, acquired, installed or started. The one
+`deps:prepare` execution uses a fixture with no package manifests, so it only
+proves the rhai helper compiles and dispatches. These tests need Effigy 0.19.0
+or later on PATH and fail with the bundle's version-floor refusal otherwise.
 """
 
 from __future__ import annotations
@@ -33,9 +34,9 @@ POODLE_PIN = "3fff871e6b21a0abdd08f766cd02a440d8871f91"
 LONGHORN_PIN = "64371e89b3f243cc00b40723b09427058de24b3a"
 OTHER_PIN = "1111111111111111111111111111111111111111"
 
-DEFAULT_SETUP = ["secrets init", "container up --detach", "silo:reconcile", "deps:prepare"]
-JS_ROOT_SETUP = ["secrets init", "container up --detach", "silo:reconcile", "workspace:js:prepare"]
-NO_DEPS_SETUP = ["secrets init", "container up --detach", "silo:reconcile"]
+DEFAULT_SETUP = ["secrets init --if-missing", "container up --detach", "silo:reconcile", "deps:prepare"]
+JS_ROOT_SETUP = ["secrets init --if-missing", "container up --detach", "silo:reconcile", "workspace:js:prepare"]
+NO_DEPS_SETUP = ["secrets init --if-missing", "container up --detach", "silo:reconcile"]
 RETIRED = ("bootstrap.children", "deps sync", "db-seed", "submodules")
 DEFAULT_DIRS = {"api": "app-api", "client": "app-client", "admin": "app-admin", "front": "app-front"}
 ROLES = ("api", "client", "admin", "front", "ui", "docs")
@@ -73,8 +74,10 @@ def bundle_block(inputs: dict[str, object], bundle: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_effigy(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([EFFIGY, *args], cwd=cwd, capture_output=True, text=True, timeout=180, check=False)
+def run_effigy(args: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [EFFIGY, *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=180, check=False
+    )
 
 
 def envelope(args: list[str], cwd: Path) -> dict:
@@ -180,7 +183,7 @@ class BootstrapSourcesTest(unittest.TestCase):
     # 2. Explicit consumer setup replaces the bundle list; start is inherited.
     def test_consumer_setup_replaces_and_inherits_start(self) -> None:
         extra = (
-            "\n[bootstrap]\nsetup = [\"secrets init\", \"bootstrap:state\"]\n\n"
+            "\n[bootstrap]\nsetup = [\"secrets init --if-missing\", \"bootstrap:state\"]\n\n"
             "[sources.longhorn]\ngit = \"git@github.com:inflatable-cookie/longhorn.git\"\n"
             f"rev = \"{LONGHORN_PIN}\"\npath = \"../longhorn\"\n\n"
             "[tasks.\"bootstrap:state\"]\nrun = \"true\"\nrun_in = \"host\"\n"
@@ -188,12 +191,12 @@ class BootstrapSourcesTest(unittest.TestCase):
         fx = self.fixture(extra_toml=extra)
         (fx.root / "longhorn").mkdir()
         eff = fx.effective()
-        self.assertEqual(eff["bootstrap"]["setup"], ["secrets init", "bootstrap:state"])
+        self.assertEqual(eff["bootstrap"]["setup"], ["secrets init --if-missing", "bootstrap:state"])
         self.assertEqual(eff["bootstrap"]["start"], "dev")
         self.assertEqual(self.source(eff, "longhorn")["rev"], LONGHORN_PIN)
         self.assertEqual(self.source(eff, "underlay")["rev"], UNDERLAY_PIN)
         self.assert_no_retired(eff)
-        plan = self.assert_plan(fx, ["secrets init", "bootstrap:state"])
+        plan = self.assert_plan(fx, ["secrets init --if-missing", "bootstrap:state"])
         self.assertEqual(len(plan["plan"]["setup"]), 2)
 
     # 3a. siblings=false, flat: no sibling source, catalog member or helper step.
@@ -700,7 +703,7 @@ run = "cd {repo} && bun install --frozen-lockfile"
     def test_setup_selectors_resolve(self) -> None:
         eff = self.fixture().effective()
         for selector in DEFAULT_SETUP:
-            if selector not in ("secrets init", "container up --detach"):
+            if selector not in ("secrets init --if-missing", "container up --detach"):
                 self.assertIn(selector, eff["tasks"], f"setup selector `{selector}` has no task")
         self.assertIn("bootstrap-silo.rhai", json.dumps(eff["tasks"]["silo:reconcile"]))
         self.assertIn("ui-setup.sh", json.dumps(eff["tasks"]["deps:prepare"]))
@@ -727,6 +730,31 @@ run = "cd {repo} && bun install --frozen-lockfile"
         proc = run_effigy(["--repo", str(fx.consumer), "deps:prepare"], fx.consumer)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("unsupported ui setup target", proc.stdout + proc.stderr)
+
+    def test_bootstrap_initializes_missing_vault_and_preserves_it_on_rerun(self) -> None:
+        fx = self.fixture(
+            inputs={"sources.siblings": False},
+            extra_toml='\n[bootstrap]\nsetup = ["secrets init --if-missing"]\n',
+        )
+        env = dict(os.environ, EFFIGY_SECRET_PASSPHRASE="fixture-passphrase")
+
+        first = run_effigy(["bootstrap", "--no-start"], fx.consumer, env)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        before = self.bootstrap_doctor_names(fx.consumer, env)
+        self.assertTrue(before, "bootstrap left the fresh fixture vault without declared keys")
+
+        second = run_effigy(["bootstrap", "--no-start"], fx.consumer, env)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        after = self.bootstrap_doctor_names(fx.consumer, env)
+        self.assertEqual(after, before, "rerunning bootstrap changed the vault key names")
+
+    def bootstrap_doctor_names(self, consumer: Path, env: dict[str, str]) -> list[str]:
+        proc = run_effigy(["--json", "secrets", "doctor"], consumer, env)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = json.loads(proc.stdout).get("result") or {}
+        keys = result.get("keys")
+        self.assertIsInstance(keys, list, f"doctor returned no key list: {sorted(result)}")
+        return sorted(key["name"] for key in keys)
 
     # 10. Every bundle secret key is an app-process key: `tasks` (plus `rhai`,
     # and `artifacts` for the object-store pair) and never `containers`. That is

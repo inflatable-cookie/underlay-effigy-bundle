@@ -17,7 +17,8 @@ databases = ["acme", "acme_test"]
 When `project_name` is omitted, the bundle derives one from
 `<workspace_subdir>-underlay`, for example `acme-underlay`.
 
-Use Effigy 0.19.0 or later for the current bundle. For the behavior on older
+Use Effigy 0.19.0 or later for the current bundle. Effigy 0.18.3 selects the
+`v0.18.3` compatibility tag until it is upgraded. For the behavior on older
 Effigy versions, see the [bundle release contract](docs/knowledge/contracts/release.md).
 
 ## Inputs
@@ -62,9 +63,16 @@ siblings = false
 
 ```toml
 [bootstrap]
-setup = ["secrets init", "container up --detach", "minio:reconcile", "deps:prepare"]
+setup = ["secrets init --if-missing", "container up --detach", "minio:reconcile", "deps:prepare"]
 start = "dev"
 ```
+
+`secrets init --if-missing` creates the vault when it is missing and is a no-op
+when a valid vault already exists, so `effigy bootstrap` can be rerun without
+replacing the vault. Effigy builds without this flag stop setup with an
+`unknown argument` error. The current minimum is Effigy v0.19.0, which includes
+the flag; a floating bundle source on Effigy v0.18.3 selects the `v0.18.3`
+compatibility tag and keeps the previous setup until Effigy is upgraded.
 
 - `deps:prepare` replaces the retired `bootstrap deps sync`. It hydrates the
   sibling checkouts, client, ui, front and admin with the same fingerprinted
@@ -73,7 +81,7 @@ start = "dev"
   `workspace:js:prepare` (one frozen root install) instead.
 - A consumer `[bootstrap].setup` replaces the bundle list whole. Effigy never
   concatenates the two. Write the full order you want, for example
-  `setup = ["secrets init", "bootstrap:state"]`.
+  `setup = ["secrets init --if-missing", "bootstrap:state"]`.
 - `start` is inherited as `"dev"`. A consumer that sets no `start` keeps it.
   `effigy bootstrap --no-start` runs setup and skips start.
 - With `sources.siblings = true`, `[sources.underlay]` and `[sources.poodle]`
@@ -94,7 +102,7 @@ Consumer override: another Underlay commit and a replacement setup list:
 underlay_rev = "<40-character commit>"
 
 [bootstrap]
-setup = ["secrets init", "bootstrap:state"]
+setup = ["secrets init --if-missing", "bootstrap:state"]
 ```
 
 ## Host development profiles (opt-in)
@@ -147,13 +155,18 @@ Rust API and jobs are unchanged, and the data is shared with the dev modes.
   automatically.
 
 Effigy 0.19.0 supports managed hybrid workspaces that share data with the
-container profile. The app reads its public host,
-CORS origins, cookie domain, database and SMTP settings from the environment
+container profile. The app reads its public host, CORS origins, cookie domain,
+database and SMTP settings from the environment
 the bundle supplies; object-store settings still come from the app's own
 config. See [development profiles](docs/knowledge/contracts/dev-profiles.md#opt-in-profiles)
 for the full contract and adoption limits.
 
 ### Default behaviour changes
+
+Every consumer can rerun `effigy bootstrap` after initializing a vault. Setup
+uses `secrets init --if-missing` to preserve a valid existing vault. This
+requires Effigy v0.19.0; Effigy v0.18.3 continues to use the `v0.18.3`
+compatibility tag until upgraded.
 
 Consumers with `profiles.enabled = true` see these without setting any new input:
 
@@ -420,8 +433,9 @@ target. It should keep existing keys on a plain run and rotate them when its
 `args` contain `--force`, the way the bundle generator does.
 
 The full chain is also available on demand as a task, which is the only way
-to pass flags to the generator (`effigy secrets init` takes none, and a
-`secrets = "required"` task never forwards its own arguments to the hook):
+to pass flags to the generator (`effigy secrets init` does not pass its CLI
+flags to the hook, and a `secrets = "required"` task never forwards its own
+arguments to the hook):
 
 ```sh
 effigy secrets:generate-dev-bundle           # refill missing bundle and extra keys
