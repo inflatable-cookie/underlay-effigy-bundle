@@ -5,15 +5,15 @@ rust_workspace=$1
 shift
 
 # Pin the guest binary independently of the host's Oxide installation.
-version=v0.9.8
+version=v0.9.9
 case "$(uname -s):$(uname -m)" in
     Linux:aarch64|Linux:arm64)
         target=aarch64-unknown-linux-gnu
-        checksum=78b5da8f2456b6dd1456ffb4b256a46008dbe1b3ce3cd04ba0f752d97e22fcde
+        checksum=ac29e0a9a4fb5f9bff6e4c23f504e9766a99e91368a605370d29ad00899d1695
         ;;
     Linux:x86_64)
         target=x86_64-unknown-linux-gnu
-        checksum=6c6599b8684fb639187d2349abeea5b439a064f040b9810027f409fb701a7724
+        checksum=d42c38e862b0efe65f9e4786eb14aa7bf2e113fd3d83e8f92179614e5b508354
         ;;
     *)
         printf '%s\n' 'Underlay workspace Rust workloads require a Linux arm64 or x86_64 guest.' >&2

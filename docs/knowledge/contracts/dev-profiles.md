@@ -302,7 +302,7 @@ The Rust panes take Oxide from the bundle's pin, not from the image or the
 host: `scripts/dev/guest-oxide.sh` verifies the release archive against its
 published SHA-256 sums and provisions
 `${XDG_CACHE_HOME:-$HOME/.cache}/underlay/oxide/<version>/<target>` in the
-guest. The pin is v0.9.8. Oxide creates its default build pool on the first
+guest. The pin is v0.9.9. Oxide creates its default build pool on the first
 leased command at `$XDG_CACHE_HOME/oxide/build-pool` (or
 `~/.cache/oxide/build-pool`); the bundle leaves `OXIDE_POOL` unset, so that
 path must be writable and on a filesystem with at least 20 GiB free. A cold
