@@ -357,8 +357,9 @@ file to matching responses by request path, including the SPA fallback and
 404s. It supports comments, nested path rules and `*` wildcards, merges every
 matching rule in order (a later rule replaces the same header name), never
 serves `_headers` itself as a page, and rereads it after each rebuild.
-Assets and their rules are published together as a snapshot, so the rebuild
-transition or a malformed rebuild keeps serving the previous snapshot intact.
+Assets and their rules are published together as a snapshot only after the
+builder reports completion, so a mid-build pause, the rebuild transition or a
+malformed rebuild keeps serving the previous snapshot intact.
 A malformed file is reported with its line and rejected rather than silently
 served without its rules; a missing file adds no rules. The bundle invents no
 default header policy: the app's headers belong to the app, and HSTS belongs

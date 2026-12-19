@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -152,7 +152,9 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
     "scripts/generate-public-config.ts": "export {};",
     "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
     "node_modules/vite/index.js": `
-      import { mkdirSync, writeFileSync } from "node:fs";
+      import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+      import { setTimeout as delay } from "node:timers/promises";
+      const complete = () => process.send?.({ type: "build-complete" });
       export function createBuilder() {
         return { buildApp() {
           mkdirSync("build/static", { recursive: true });
@@ -172,6 +174,33 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
             "  X-Route: projects",
             "",
           ].join("\\n"));
+          let busy = false;
+          setInterval(async () => {
+            if (busy) return;
+            if (existsSync("command-paused")) {
+              unlinkSync("command-paused");
+              busy = true;
+              writeFileSync("build/index.html", "spa paused");
+              await delay(2_200);
+              writeFileSync("build/_headers", "/*\\n  X-Version: paused\\n");
+              complete();
+              busy = false;
+            } else if (existsSync("command-malformed")) {
+              unlinkSync("command-malformed");
+              busy = true;
+              writeFileSync("build/index.html", "spa bad");
+              writeFileSync("build/_headers", "/*\\n  BrokenHeader\\n");
+              complete();
+              busy = false;
+            } else if (existsSync("command-recovered")) {
+              unlinkSync("command-recovered");
+              busy = true;
+              writeFileSync("build/index.html", "spa four");
+              writeFileSync("build/_headers", "/*\\n  X-Version: four\\n");
+              complete();
+              busy = false;
+            }
+          }, 50);
           setInterval(() => {}, 60_000);
         } };
       }
@@ -191,12 +220,12 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
   let log = "";
   child.stdout.on("data", (chunk) => { log += chunk; });
   child.stderr.on("data", (chunk) => { log += chunk; });
-  async function waitFor(predicate, description) {
-    const deadline = Date.now() + 8_000;
+  async function waitFor(predicate, description, timeoutMs = 8_000) {
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline && child.exitCode === null) {
       const value = await predicate();
       if (value) return value;
-      await delay(75);
+      await delay(50);
     }
     assert.fail(`never ${description}: ${log}`);
   }
@@ -228,10 +257,15 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
   assert.equal(await headersFileResponse.text(), "not found");
   assert.equal(headersFileResponse.headers.get("x-frame-options"), "DENY");
 
-  // The adapter has overwritten build/ but the watcher has not published the
-  // next snapshot: the previous page and rules must still be served together.
-  writeFileSync(join(root, "build/index.html"), "spa two");
-  writeFileSync(join(root, "build/_headers"), "/*\n  X-Frame-Options: DENY\n  X-Version: two\n");
+  // A rebuild writes the new asset first, pauses for more than two 750ms
+  // polls, then writes its rules and reports completion. The old snapshot
+  // must keep serving until both are ready.
+  writeFileSync(join(root, "command-paused"), "");
+  await waitFor(
+    () => readFileSync(join(root, "build/index.html"), "utf8") === "spa paused",
+    "wrote the paused rebuild asset",
+  );
+  await delay(1_700);
   const duringRebuild = await fetch(`${base}/`);
   assert.equal(await duringRebuild.text(), "spa one");
   assert.equal(duringRebuild.headers.get("x-version"), null);
@@ -239,25 +273,21 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
 
   await waitFor(async () => {
     const response = await fetch(`${base}/`);
-    return await response.text() === "spa two" && response.headers.get("x-version") === "two";
+    return await response.text() === "spa paused" && response.headers.get("x-version") === "paused";
   }, "served the rebuilt page and reread _headers");
   const rebuilt = await fetch(`${base}/`);
-  assert.equal(rebuilt.headers.get("x-frame-options"), "DENY");
-  assert.equal(rebuilt.headers.get("x-version"), "two");
+  assert.equal(rebuilt.headers.get("x-version"), "paused");
+  assert.equal(rebuilt.headers.get("x-frame-options"), null);
   assert.equal(rebuilt.headers.get("referrer-policy"), null);
 
   // A malformed rebuild is reported and the previous snapshot stays whole.
-  writeFileSync(join(root, "build/index.html"), "spa three");
-  writeFileSync(join(root, "build/_headers"), "/*\n  BrokenHeader\n");
+  writeFileSync(join(root, "command-malformed"), "");
   await waitFor(() => /_headers:2: malformed header line: BrokenHeader/.test(log), "reported the malformed rebuild");
-  await delay(900);
   const afterMalformed = await fetch(`${base}/`);
-  assert.equal(await afterMalformed.text(), "spa two");
-  assert.equal(afterMalformed.headers.get("x-version"), "two");
-  assert.equal(afterMalformed.headers.get("x-frame-options"), "DENY");
+  assert.equal(await afterMalformed.text(), "spa paused");
+  assert.equal(afterMalformed.headers.get("x-version"), "paused");
 
-  writeFileSync(join(root, "build/index.html"), "spa four");
-  writeFileSync(join(root, "build/_headers"), "/*\n  X-Version: four\n");
+  writeFileSync(join(root, "command-recovered"), "");
   await waitFor(async () => {
     const response = await fetch(`${base}/`);
     return await response.text() === "spa four" && response.headers.get("x-version") === "four";
@@ -413,6 +443,7 @@ test("polls container source changes through the full Vite builder and serves se
             if (existsSync("refresh")) {
               clearInterval(poll);
               writeFileSync("build/200.html", "updated build");
+              process.send?.({ type: "build-complete" });
             }
           }, 50);
           setInterval(() => {}, 60_000);
@@ -459,13 +490,16 @@ test("managed listener opens only after the first production build settles", asy
       export function createBuilder() {
         return { buildApp() {
           console.log("waiting to finish first build");
-          const poll = setInterval(() => {
-            if (!existsSync("finish")) return;
-            clearInterval(poll);
-            mkdirSync("build", { recursive: true });
-            writeFileSync("build/200.html", "production");
-          }, 50);
           setInterval(() => {}, 60_000);
+          return new Promise((resolve) => {
+            const poll = setInterval(() => {
+              if (!existsSync("finish")) return;
+              clearInterval(poll);
+              mkdirSync("build", { recursive: true });
+              writeFileSync("build/200.html", "production");
+              resolve();
+            }, 50);
+          });
         } };
       }
     `,

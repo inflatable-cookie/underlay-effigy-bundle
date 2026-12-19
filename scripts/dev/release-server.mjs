@@ -17,7 +17,6 @@ import {
   createReadStream,
   existsSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -128,14 +127,15 @@ export function matchHeaders(rules, url) {
   return Object.fromEntries(matched.values());
 }
 
-/** Read the build's `_headers`, treating a missing file as no rules. */
+/** Read a build directory's `_headers`, reporting errors with `source`. */
 export function readHeaders(buildDir, source = join(buildDir, "_headers")) {
+  const file = join(buildDir, "_headers");
   let text;
   try {
-    text = readFileSync(source, "utf8");
+    text = readFileSync(file, "utf8");
   } catch (error) {
     if (error?.code === "ENOENT") return [];
-    throw headersError(`could not read ${source}: ${error?.message || error}`);
+    throw headersError(`could not read ${file}: ${error?.message || error}`);
   }
   return parseHeaders(text, source);
 }
@@ -335,69 +335,11 @@ export function adapterKind(cwd) {
   return "static";
 }
 
-function newestMtime(dir) {
-  let newest = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    newest = Math.max(newest, entry.isDirectory() ? newestMtime(path) : statSync(path).mtimeMs);
-  }
-  return newest;
-}
-
-function adapterStamp(kind) {
-  if (!existsSync(BUILD_DIR)) return null;
-  const ready = kind === "node" ? existsSync(join(BUILD_DIR, "handler.js")) : resolveStatic(BUILD_DIR, "/");
-  return ready ? newestMtime(BUILD_DIR) : null;
-}
-
-/** Publish only settled adapter output written after the watcher starts. */
-function watchAdapterOutput(kind, onBuilt, onStartupError) {
-  let published = adapterStamp(kind);
-  let previous = published;
-  let hasPublished = false;
-  let failedStamp = null;
-  let stopped = false;
-  let timer;
-  async function inspect() {
-    try {
-      const stamp = adapterStamp(kind);
-      if (stamp !== null && stamp === previous && stamp !== published && stamp !== failedStamp) {
-        try {
-          await onBuilt();
-          published = stamp;
-          hasPublished = true;
-          failedStamp = null;
-        } catch (error) {
-          if (error?.code === "EFFIGY_HEADERS") {
-            failedStamp = stamp;
-            log(`could not serve the build: ${error?.message || error}`);
-            if (!hasPublished) onStartupError?.(error);
-          } else {
-            // An adapter can remove and replace the output while it is being read.
-            log(`could not serve the build: ${error?.message || error}`);
-          }
-        }
-      }
-      previous = stamp;
-    } catch (error) {
-      // An adapter can remove and replace the output while it is being read.
-      if (error?.code !== "ENOENT") log(`could not serve the build: ${error?.message || error}`);
-    } finally {
-      if (!stopped) timer = setTimeout(inspect, 750);
-    }
-  }
-  timer = setTimeout(inspect, 750);
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-  };
-}
-
 function watchBuild(cwd, polling) {
   const script = fileURLToPath(new URL("./release-build.mjs", import.meta.url));
   return spawn(process.execPath, [script, ...(polling ? ["--poll"] : [])], {
     cwd,
-    stdio: "inherit",
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
   });
 }
 
@@ -454,11 +396,19 @@ async function main() {
   const ready = new Promise((done) => { firstBuildReady = () => done(true); });
   let startupFailed;
   const startupFailure = new Promise((_, reject) => { startupFailed = reject; });
-  const stopWatching = watchAdapterOutput(builtKind, async () => {
+  let hasPublished = false;
+  let pendingBuild = false;
+  let publishing = false;
+
+  async function publishOnce() {
     if (builtKind === "static") {
-      const rules = readHeaders(BUILD_DIR);
       const next = createStaticSnapshot(BUILD_DIR);
-      next.rules = rules;
+      try {
+        next.rules = readHeaders(next.dir, join(BUILD_DIR, "_headers"));
+      } catch (error) {
+        rmSync(next.parent, { recursive: true, force: true });
+        throw error;
+      }
       const previous = staticState;
       staticSnapshots.add(next);
       staticState = next;
@@ -468,10 +418,36 @@ async function main() {
       await nodeApp.restart();
       kind = "node";
     }
+    hasPublished = true;
     firstBuildReady();
     log(`serving ${builtKind} build`);
-  }, (error) => startupFailed(error));
+  }
+
+  function requestPublish() {
+    pendingBuild = true;
+    if (publishing) return;
+    publishing = true;
+    void (async () => {
+      try {
+        while (pendingBuild) {
+          pendingBuild = false;
+          try {
+            await publishOnce();
+          } catch (error) {
+            log(`could not serve the build: ${error?.message || error}`);
+            if (error?.code === "EFFIGY_HEADERS" && !hasPublished) startupFailed(error);
+          }
+        }
+      } finally {
+        publishing = false;
+      }
+    })();
+  }
+
   const watcher = watchBuild(cwd, !managed);
+  watcher.on("message", (message) => {
+    if (message?.type === "build-complete") requestPublish();
+  });
   const exited = new Promise((_, reject) => {
     watcher.once("error", reject);
     watcher.once("exit", (code, signal) => reject(new Error(`Vite exited (${signal || code})`)));
@@ -485,7 +461,6 @@ async function main() {
     }
     await Promise.race([stopping, exited, startupFailure]);
   } finally {
-    stopWatching();
     // A watcher interrupted mid-build may take time to settle.
     setTimeout(() => process.exit(0), 8_000).unref();
     if (watcher.pid && watcher.exitCode === null && watcher.signalCode === null) {
