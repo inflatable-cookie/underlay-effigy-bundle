@@ -49,6 +49,88 @@ const TYPES = {
   ".map": "application/json",
 };
 
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function headersError(message) {
+  const error = new Error(message);
+  error.code = "EFFIGY_HEADERS";
+  return error;
+}
+
+/** Parse an adapter-static `_headers` file into ordered path rules. */
+export function parseHeaders(text, source = "_headers") {
+  const rules = [];
+  let current = null;
+  const fail = (line, message) => {
+    throw headersError(`${source}:${line}: ${message}`);
+  };
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index];
+    const trimmed = raw.trim();
+    const line = index + 1;
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (/^[ \t]/.test(raw)) {
+      if (!current) fail(line, "header line before any path rule");
+      const separator = trimmed.indexOf(":");
+      if (separator <= 0) fail(line, `malformed header line: ${trimmed}`);
+      const name = trimmed.slice(0, separator).trim();
+      if (!HEADER_NAME.test(name)) fail(line, `invalid header name: ${name}`);
+      const value = trimmed.slice(separator + 1).trim();
+      if (/[\u0000-\u0008\u000A-\u001F\u007F]/.test(value)) fail(line, "header value contains a control character");
+      current.headers.push({ name, value });
+      continue;
+    }
+    if (!trimmed.startsWith("/")) fail(line, `malformed path rule: ${trimmed}`);
+    if (/\s/.test(trimmed) || /[\u0000-\u001F\u007F]/.test(trimmed)) fail(line, `invalid path pattern: ${trimmed}`);
+    if (current && current.headers.length === 0) fail(current.line, `path rule has no headers: ${current.pattern}`);
+    const pattern = trimmed;
+    const expression = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+    current = { pattern, regex: new RegExp(`^${expression}$`), headers: [], line };
+    rules.push(current);
+  }
+  if (current && current.headers.length === 0) fail(current.line, `path rule has no headers: ${current.pattern}`);
+  return rules;
+}
+
+function urlPath(url) {
+  const raw = (url || "/").split(/[?#]/, 1)[0] || "/";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** Headers from every matching rule in order; a later rule replaces the same name. */
+export function matchHeaders(rules, url) {
+  const path = urlPath(url);
+  const matched = new Map();
+  for (const rule of rules) {
+    if (!rule.regex.test(path)) continue;
+    for (const { name, value } of rule.headers) matched.set(name.toLowerCase(), [name, value]);
+  }
+  return Object.fromEntries(matched.values());
+}
+
+/** Read the build's `_headers`, treating a missing file as no rules. */
+export function readHeaders(buildDir, source = join(buildDir, "_headers")) {
+  let text;
+  try {
+    text = readFileSync(source, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw headersError(`could not read ${source}: ${error?.message || error}`);
+  }
+  return parseHeaders(text, source);
+}
+
+function mergeHeaders(base, extra) {
+  const merged = new Map(Object.entries(base).map(([name, value]) => [name.toLowerCase(), [name, value]]));
+  for (const [name, value] of Object.entries(extra)) merged.set(name.toLowerCase(), [name, value]);
+  return Object.fromEntries(merged.values());
+}
+
 const log = (message) => console.log(`[release] ${message}`);
 
 function args(argv) {
@@ -72,6 +154,7 @@ export function resolveStatic(buildDir, urlPath) {
     return null;
   }
   const relative = normalize(decoded).replace(/^([/\\])+/, "");
+  if (relative.replace(/[\\/]+$/, "").toLowerCase() === "_headers") return null;
   const base = resolve(buildDir);
   for (const candidate of [relative, `${relative}.html`, join(relative, "index.html")]) {
     const full = resolve(base, candidate);
@@ -82,17 +165,20 @@ export function resolveStatic(buildDir, urlPath) {
   return fallback || null;
 }
 
-function serveStatic(req, res) {
-  const file = resolveStatic(BUILD_DIR, req.url || "/");
+function serveStatic(req, res, rules) {
+  const url = req.url || "/";
+  const applied = matchHeaders(rules, url);
+  const file = resolveStatic(BUILD_DIR, url);
   if (!file) {
-    res.writeHead(404, { "content-type": "text/plain" }).end("not found");
+    res.writeHead(404, mergeHeaders({ "content-type": "text/plain" }, applied)).end("not found");
     return;
   }
-  const immutable = (req.url || "").startsWith("/_app/immutable/");
-  res.writeHead(200, {
+  const immutable = url.startsWith("/_app/immutable/");
+  const headers = mergeHeaders({
     "content-type": TYPES[extname(file)] || "application/octet-stream",
     "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
-  });
+  }, applied);
+  res.writeHead(200, headers);
   if (req.method === "HEAD") res.end();
   else createReadStream(file).pipe(res);
 }
@@ -215,17 +301,30 @@ function adapterStamp(kind) {
 }
 
 /** Publish only settled adapter output written after the watcher starts. */
-function watchAdapterOutput(kind, onBuilt) {
+function watchAdapterOutput(kind, onBuilt, onStartupError) {
   let published = adapterStamp(kind);
   let previous = published;
+  let failedStamp = null;
   let stopped = false;
   let timer;
   async function inspect() {
     try {
       const stamp = adapterStamp(kind);
-      if (stamp !== null && stamp === previous && stamp !== published) {
-        await onBuilt();
-        published = stamp;
+      if (stamp !== null && stamp === previous && stamp !== published && stamp !== failedStamp) {
+        try {
+          await onBuilt();
+          published = stamp;
+          failedStamp = null;
+        } catch (error) {
+          if (error?.code === "EFFIGY_HEADERS") {
+            failedStamp = stamp;
+            log(`could not serve the build: ${error?.message || error}`);
+            if (published === null) onStartupError?.(error);
+          } else {
+            // An adapter can remove and replace the output while it is being read.
+            log(`could not serve the build: ${error?.message || error}`);
+          }
+        }
       }
       previous = stamp;
     } catch (error) {
@@ -273,6 +372,7 @@ async function main() {
   const nodeApp = new NodeApp(nodeEnv);
   const builtKind = adapterKind(cwd);
   let kind = null;
+  let staticHeaders = [];
 
   const server = createServer((req, res) => {
     if (!kind) {
@@ -280,7 +380,7 @@ async function main() {
     } else if (kind === "node") {
       nodeApp.proxy(req, res);
     } else {
-      serveStatic(req, res);
+      serveStatic(req, res, staticHeaders);
     }
   });
   server.on("upgrade", (req, socket, head) => (kind === "node" ? nodeApp.upgrade(req, socket, head) : socket.destroy()));
@@ -300,12 +400,16 @@ async function main() {
 
   let firstBuildReady;
   const ready = new Promise((done) => { firstBuildReady = () => done(true); });
+  let startupFailed;
+  const startupFailure = new Promise((_, reject) => { startupFailed = reject; });
   const stopWatching = watchAdapterOutput(builtKind, async () => {
+    const rules = builtKind === "static" ? readHeaders(BUILD_DIR) : [];
     if (builtKind === "node") await nodeApp.restart();
+    staticHeaders = rules;
     kind = builtKind;
     firstBuildReady();
     log(`serving ${builtKind} build`);
-  });
+  }, (error) => startupFailed(error));
   const watcher = watchBuild(cwd, !managed);
   const exited = new Promise((_, reject) => {
     watcher.once("error", reject);
@@ -315,10 +419,10 @@ async function main() {
   try {
     // Effigy treats an HTTP status mismatch as terminal. Open the managed
     // socket only after the first production output can serve requests.
-    if (managed && await Promise.race([ready, stopping.then(() => false), exited])) {
+    if (managed && await Promise.race([ready, stopping.then(() => false), exited, startupFailure])) {
       await listen();
     }
-    await Promise.race([stopping, exited]);
+    await Promise.race([stopping, exited, startupFailure]);
   } finally {
     stopWatching();
     // A watcher interrupted mid-build may take time to settle.

@@ -9,7 +9,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { managedContext } from "./managed-listener.mjs";
-import { adapterKind, resolveStatic } from "./release-server.mjs";
+import {
+  adapterKind,
+  matchHeaders,
+  parseHeaders,
+  readHeaders,
+  resolveStatic,
+} from "./release-server.mjs";
 
 function buildDir(files) {
   const root = mkdtempSync(join(tmpdir(), "release-build-"));
@@ -53,6 +59,235 @@ test("paths cannot escape the build directory", () => {
 test("no build output and no fallback serves nothing", () => {
   const root = buildDir({});
   assert.equal(resolveStatic(root, "/anything"), null);
+});
+
+test("_headers rules match paths, comments and overlapping wildcards", () => {
+  const rules = parseHeaders(`
+# App policy
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+
+/admin/*
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/static/app.js
+  Cache-Control: public, max-age=60
+
+/projects/*/settings
+  X-Project: yes
+`);
+
+  assert.deepEqual(matchHeaders(rules, "/"), {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+  });
+  assert.deepEqual(matchHeaders(rules, "/admin/users?page=2"), {
+    "X-Frame-Options": "SAMEORIGIN",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+  });
+  assert.deepEqual(matchHeaders(rules, "/static/app.js"), {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "public, max-age=60",
+  });
+  assert.deepEqual(matchHeaders(rules, "/projects/42/settings"), {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "X-Project": "yes",
+  });
+  assert.deepEqual(matchHeaders(rules, "/admin"), {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+  });
+});
+
+test("malformed _headers files are rejected with their line", () => {
+  assert.throws(
+    () => parseHeaders("/*\n  X-Frame-Options\n", "app/_headers"),
+    /app\/_headers:2: malformed header line/,
+  );
+  assert.throws(
+    () => parseHeaders("  X-Frame-Options: DENY\n", "app/_headers"),
+    /app\/_headers:1: header line before any path rule/,
+  );
+  assert.throws(
+    () => parseHeaders("not-a-path\n  X-Test: yes\n", "app/_headers"),
+    /app\/_headers:1: malformed path rule/,
+  );
+  assert.throws(
+    () => parseHeaders("/*\n", "app/_headers"),
+    /app\/_headers:1: path rule has no headers/,
+  );
+});
+
+test("missing _headers means no rules, malformed files fail to read", (t) => {
+  const root = buildDir({ "index.html": "spa" });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(readHeaders(root), []);
+
+  writeFileSync(join(root, "_headers"), "/*\n  MissingColon\n");
+  assert.throws(() => readHeaders(root), /_headers:2: malformed header line: MissingColon/);
+});
+
+test("the build's _headers file is never served as a page", () => {
+  const root = buildDir({
+    "_headers": "/*\n  X-Frame-Options: DENY\n",
+    "index.html": "spa",
+  });
+  assert.equal(resolveStatic(root, "/_headers"), null);
+  assert.equal(resolveStatic(root, "/%5Fheaders"), null);
+  assert.equal(resolveStatic(root, "/_headers?download=1"), null);
+});
+
+test("release server applies built _headers to pages, fallback, 404s and rebuilds", async (t) => {
+  const root = buildDir({
+    "package.json": "{}",
+    "scripts/generate-public-config.ts": "export {};",
+    "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
+    "node_modules/vite/index.js": `
+      import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+      function write(version) {
+        mkdirSync("build/static", { recursive: true });
+        writeFileSync("build/index.html", "spa " + version);
+        writeFileSync("build/static/app.js", "js " + version);
+        writeFileSync("build/_headers", version === "one" ? [
+          "# App policy",
+          "/*",
+          "  X-Frame-Options: DENY",
+          "  X-Content-Type-Options: nosniff",
+          "",
+          "/static/*",
+          "  X-Frame-Options: SAMEORIGIN",
+          "  Referrer-Policy: strict-origin-when-cross-origin",
+          "",
+          "/projects/*",
+          "  X-Route: projects",
+          "",
+        ].join("\\n") : [
+          "/*",
+          "  X-Frame-Options: DENY",
+          "  X-Content-Type-Options: nosniff",
+          "  X-Rebuilt: yes",
+          "",
+        ].join("\\n"));
+      }
+      export function createBuilder() {
+        return { buildApp() {
+          write("one");
+          const poll = setInterval(() => {
+            if (existsSync("refresh")) {
+              clearInterval(poll);
+              write("two");
+            }
+          }, 50);
+          setInterval(() => {}, 60_000);
+        } };
+      }
+    `,
+  });
+  const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));
+  const child = spawn(process.execPath, [script, "--host", "127.0.0.1", "--port", "0"], {
+    cwd: root, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  let log = "";
+  child.stdout.on("data", (chunk) => { log += chunk; });
+  child.stderr.on("data", (chunk) => { log += chunk; });
+  let base;
+  async function waitFor(predicate, description) {
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline && child.exitCode === null) {
+      const value = await predicate();
+      if (value) return value;
+      await delay(75);
+    }
+    assert.fail(`never ${description}: ${log}`);
+  }
+  base = await waitFor(() => {
+    const match = log.match(/listening on 127\.0\.0\.1:(\d+)[\s\S]*serving static build/);
+    return match && `http://127.0.0.1:${match[1]}`;
+  }, "served the static build");
+
+  const rootResponse = await fetch(`${base}/`);
+  assert.equal(rootResponse.status, 200);
+  assert.equal(await rootResponse.text(), "spa one");
+  assert.equal(rootResponse.headers.get("x-frame-options"), "DENY");
+  assert.equal(rootResponse.headers.get("x-content-type-options"), "nosniff");
+
+  const nestedResponse = await fetch(`${base}/static/app.js`);
+  assert.equal(nestedResponse.status, 200);
+  assert.equal(await nestedResponse.text(), "js one");
+  assert.equal(nestedResponse.headers.get("x-frame-options"), "SAMEORIGIN");
+  assert.equal(nestedResponse.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+
+  const fallbackResponse = await fetch(`${base}/projects/42`);
+  assert.equal(fallbackResponse.status, 200);
+  assert.equal(await fallbackResponse.text(), "spa one");
+  assert.equal(fallbackResponse.headers.get("x-route"), "projects");
+  assert.equal(fallbackResponse.headers.get("x-content-type-options"), "nosniff");
+
+  const headersFileResponse = await fetch(`${base}/_headers`);
+  assert.equal(headersFileResponse.status, 404);
+  assert.equal(await headersFileResponse.text(), "not found");
+  assert.equal(headersFileResponse.headers.get("x-frame-options"), "DENY");
+
+  writeFileSync(join(root, "refresh"), "");
+  await waitFor(async () => {
+    const response = await fetch(`${base}/`);
+    return await response.text() === "spa two" && response.headers.get("x-rebuilt") === "yes";
+  }, "served the rebuilt page and reread _headers");
+  const rebuilt = await fetch(`${base}/`);
+  assert.equal(rebuilt.headers.get("x-frame-options"), "DENY");
+  assert.equal(rebuilt.headers.get("x-rebuilt"), "yes");
+  assert.equal(rebuilt.headers.get("referrer-policy"), null);
+});
+
+test("malformed built _headers fails the first release build", async (t) => {
+  const root = buildDir({
+    "package.json": "{}",
+    "scripts/generate-public-config.ts": "export {};",
+    "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
+    "node_modules/vite/index.js": `
+      import { mkdirSync, writeFileSync } from "node:fs";
+      export function createBuilder() {
+        return { buildApp() {
+          mkdirSync("build", { recursive: true });
+          writeFileSync("build/index.html", "spa");
+          writeFileSync("build/_headers", "/*\\n  MissingColon\\n");
+          setInterval(() => {}, 60_000);
+        } };
+      }
+    `,
+  });
+  const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));
+  const child = spawn(process.execPath, [script, "--host", "127.0.0.1", "--port", "0"], {
+    cwd: root, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  let log = "";
+  child.stdout.on("data", (chunk) => { log += chunk; });
+  child.stderr.on("data", (chunk) => { log += chunk; });
+  const [code] = await Promise.race([
+    exited,
+    delay(8_000).then(() => assert.fail(`malformed _headers did not fail the server: ${log}`)),
+  ]);
+  assert.notEqual(code, 0);
+  assert.match(log, /_headers:2: malformed header line: MissingColon/);
 });
 
 test("adapter kind comes from svelte.config", () => {
