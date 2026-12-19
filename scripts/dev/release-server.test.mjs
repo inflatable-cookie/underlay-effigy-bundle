@@ -146,7 +146,7 @@ test("the build's _headers file is never served as a page", () => {
   assert.equal(resolveStatic(root, "/_headers?download=1"), null);
 });
 
-test("release server publishes consistent _headers/asset snapshots across rebuilds", async (t) => {
+test("release build watcher coordinates snapshots across paused and failed rebuilds", async (t) => {
   const root = buildDir({
     "package.json": "{}",
     "scripts/generate-public-config.ts": "export {};",
@@ -154,55 +154,91 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
     "node_modules/vite/index.js": `
       import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
       import { setTimeout as delay } from "node:timers/promises";
-      const complete = () => process.send?.({ type: "build-complete" });
       export function createBuilder() {
-        return { buildApp() {
-          mkdirSync("build/static", { recursive: true });
-          writeFileSync("build/index.html", "spa one");
-          writeFileSync("build/static/app.js", "js one");
-          writeFileSync("build/_headers", [
-            "# App policy",
-            "/*",
-            "  X-Frame-Options: DENY",
-            "  X-Content-Type-Options: nosniff",
-            "",
-            "/static/*",
-            "  X-Frame-Options: SAMEORIGIN",
-            "  Referrer-Policy: strict-origin-when-cross-origin",
-            "",
-            "/projects/*",
-            "  X-Route: projects",
-            "",
-          ].join("\\n"));
-          let busy = false;
-          setInterval(async () => {
-            if (busy) return;
-            if (existsSync("command-paused")) {
-              unlinkSync("command-paused");
-              busy = true;
-              writeFileSync("build/index.html", "spa paused");
-              await delay(2_200);
-              writeFileSync("build/_headers", "/*\\n  X-Version: paused\\n");
-              complete();
-              busy = false;
-            } else if (existsSync("command-malformed")) {
-              unlinkSync("command-malformed");
-              busy = true;
-              writeFileSync("build/index.html", "spa bad");
-              writeFileSync("build/_headers", "/*\\n  BrokenHeader\\n");
-              complete();
-              busy = false;
-            } else if (existsSync("command-recovered")) {
-              unlinkSync("command-recovered");
-              busy = true;
-              writeFileSync("build/index.html", "spa four");
-              writeFileSync("build/_headers", "/*\\n  X-Version: four\\n");
-              complete();
-              busy = false;
+        const builder = {
+          environments: { ssr: { name: "ssr" }, client: { name: "client" } },
+          async build() {
+            const listeners = new Map();
+            return {
+              on(name, listener) {
+                if (!listeners.has(name)) listeners.set(name, []);
+                listeners.get(name).push(listener);
+                return this;
+              },
+              async emit(name, event) {
+                const outcomes = [];
+                for (const listener of listeners.get(name) ?? []) outcomes.push(listener(event));
+                await Promise.all(outcomes);
+              },
+            };
+          },
+          async buildApp() {
+            const watcher = await builder.build(builder.environments.ssr);
+            const result = { close: async () => {} };
+            async function runBuild(kind) {
+              await watcher.emit("event", { code: "BUNDLE_START", kind });
+              await watcher.emit("event", { code: "BUNDLE_END", kind, result });
             }
-          }, 50);
-          setInterval(() => {}, 60_000);
-        } };
+            watcher.on("event", async (event) => {
+              if (event.code !== "BUNDLE_END") return;
+              if (event.kind === "initial") {
+                mkdirSync("build/static", { recursive: true });
+                writeFileSync("build/index.html", "spa one");
+                writeFileSync("build/static/app.js", "js one");
+                writeFileSync("build/_headers", [
+                  "# App policy",
+                  "/*",
+                  "  X-Frame-Options: DENY",
+                  "  X-Content-Type-Options: nosniff",
+                  "",
+                  "/static/*",
+                  "  X-Frame-Options: SAMEORIGIN",
+                  "  Referrer-Policy: strict-origin-when-cross-origin",
+                  "",
+                  "/projects/*",
+                  "  X-Route: projects",
+                  "",
+                ].join("\\n"));
+              } else if (event.kind === "paused") {
+                writeFileSync("build/index.html", "spa paused");
+                await delay(2_200);
+                writeFileSync("build/_headers", "/*\\n  X-Version: paused\\n");
+              } else if (event.kind === "failed") {
+                writeFileSync("build/index.html", "spa failed");
+                writeFileSync("build/_headers", "/*\\n  X-Version: failed\\n");
+                await delay(50);
+                console.error("adapter failed");
+                throw new Error("adapter failed");
+              } else if (event.kind === "recovered") {
+                writeFileSync("build/index.html", "spa four");
+                writeFileSync("build/_headers", "/*\\n  X-Version: four\\n");
+              }
+            });
+            await runBuild("initial");
+            let busy = false;
+            const commands = [
+              ["command-paused", "paused"],
+              ["command-failed", "failed"],
+              ["command-recovered", "recovered"],
+            ];
+            setInterval(async () => {
+              if (busy) return;
+              const command = commands.find(([file]) => existsSync(file));
+              if (!command) return;
+              const [file, kind] = command;
+              unlinkSync(file);
+              busy = true;
+              try {
+                await runBuild(kind);
+              } catch {
+                // The release build swallows the failed event; no completion is sent.
+              } finally {
+                busy = false;
+              }
+            }, 50);
+          },
+        };
+        return builder;
       }
     `,
   });
@@ -258,8 +294,8 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
   assert.equal(headersFileResponse.headers.get("x-frame-options"), "DENY");
 
   // A rebuild writes the new asset first, pauses for more than two 750ms
-  // polls, then writes its rules and reports completion. The old snapshot
-  // must keep serving until both are ready.
+  // polls, then writes its rules and completes. The old snapshot must keep
+  // serving until the watcher event handler reports completion.
   writeFileSync(join(root, "command-paused"), "");
   await waitFor(
     () => readFileSync(join(root, "build/index.html"), "utf8") === "spa paused",
@@ -280,12 +316,14 @@ test("release server publishes consistent _headers/asset snapshots across rebuil
   assert.equal(rebuilt.headers.get("x-frame-options"), null);
   assert.equal(rebuilt.headers.get("referrer-policy"), null);
 
-  // A malformed rebuild is reported and the previous snapshot stays whole.
-  writeFileSync(join(root, "command-malformed"), "");
-  await waitFor(() => /_headers:2: malformed header line: BrokenHeader/.test(log), "reported the malformed rebuild");
-  const afterMalformed = await fetch(`${base}/`);
-  assert.equal(await afterMalformed.text(), "spa paused");
-  assert.equal(afterMalformed.headers.get("x-version"), "paused");
+  // A failed rebuild writes plausible new files but its watcher handler
+  // rejects; the server must not publish that generation.
+  writeFileSync(join(root, "command-failed"), "");
+  await waitFor(() => /adapter failed/.test(log), "reported the failed rebuild");
+  await delay(300);
+  const afterFailure = await fetch(`${base}/`);
+  assert.equal(await afterFailure.text(), "spa paused");
+  assert.equal(afterFailure.headers.get("x-version"), "paused");
 
   writeFileSync(join(root, "command-recovered"), "");
   await waitFor(async () => {
