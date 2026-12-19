@@ -573,12 +573,14 @@ description = "Stop the hybrid session, or bring down a standalone hybrid stack"
 run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" down hybrid --session {{ hybrid_session }}'
 run_in = "host"
 
-# Run a host command against the running hybrid profile's services, e.g.
-# `effigy hybrid:exec -- cargo run --bin migrate`.
+# Run a host command against the services of whichever of `hybrid` and
+# `hybrid-release` is running, e.g. `effigy hybrid:exec -- cargo run --bin
+# migrate`. Both profiles declare the same database and app hosts, so
+# `hybrid_env` serves either.
 [tasks."hybrid:exec"]
 group = "Development"
 description = "Run a host command with the running hybrid profile environment"
-run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" exec hybrid -- {args}'
+run = 'python3 "{{ bundle.root }}/scripts/dev/profile_env.py" hybrid-exec -- {args}'
 run_in = "host"
 secrets = "required"
 env = { {{ hybrid_env }} }

@@ -454,6 +454,15 @@ run = "cd {repo} && bun install --frozen-lockfile"
                     and jobs["run"].endswith(f'/scripts/dev/profile_env.py" exec {container} -- effigy profile:jobs'),
                     jobs["run"],
                 )
+        # `hybrid:exec` picks its profile at run time and carries one
+        # environment, so both hybrid profiles must declare the same one.
+        exec_env = eff["tasks"]["hybrid:exec"]["env"]
+        self.assertTrue(
+            eff["tasks"]["hybrid:exec"]["run"].endswith('/scripts/dev/profile_env.py" hybrid-exec -- {args}')
+        )
+        for container in ("hybrid", "hybrid-release"):
+            api = next(p for p in eff["containers"][container]["host_processes"] if p["name"] == "api")
+            self.assertEqual(api["env"], {**exec_env, "ENVIRONMENT": "effigy"}, container)
         self.assertEqual(eff["tasks"]["profile:api"]["run"], "effigy acme-api/api:host")
         self.assertEqual(eff["tasks"]["profile:api"]["run_in"], "host")
         self.assertEqual(eff["tasks"]["profile:api"]["secrets"], "required")

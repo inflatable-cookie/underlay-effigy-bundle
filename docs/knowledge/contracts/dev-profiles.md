@@ -237,6 +237,15 @@ active or interrupted managed run through Effigy. With no managed run to
 settle, it brings down the standalone environment. `dev:hybrid:release:down`
 does the same for the release profile.
 
+`hybrid:exec -- COMMAND` runs a host command, such as a migration or seed,
+against whichever of `hybrid` and `hybrid-release` is running. A profile is
+running when any of its containers is up, and the two share data and hand over
+to each other, so only one should be. With neither up the task fails and names
+both start tasks; with both up it fails and never picks one, because callers
+include database resets. The command gets the chosen profile's environment,
+published ports and database, and `profile: using <name>` goes to stderr so
+stdout stays the command's own.
+
 With `profiles.dev = "hybrid"`, the managed selector is `dev` and
 `dev:hybrid:session` forwards to it. Use `dev` for live controls. The full
 container session is available as `dev:container`. With the default
@@ -302,7 +311,7 @@ The Rust panes take Oxide from the bundle's pin, not from the image or the
 host: `scripts/dev/guest-oxide.sh` verifies the release archive against its
 published SHA-256 sums and provisions
 `${XDG_CACHE_HOME:-$HOME/.cache}/underlay/oxide/<version>/<target>` in the
-guest. The pin is v0.9.9. Oxide creates its default build pool on the first
+guest. The pin is v0.9.11. Oxide creates its default build pool on the first
 leased command at `$XDG_CACHE_HOME/oxide/build-pool` (or
 `~/.cache/oxide/build-pool`); the bundle leaves `OXIDE_POOL` unset, so that
 path must be writable and on a filesystem with at least 20 GiB free. A cold
@@ -599,8 +608,8 @@ The bundle keeps `proof:dev-profiles:public-origin` (helper security, opt-out,
 hook chaining and request/body preservation tests with bounded runner
 lifetime) and `test:profiles` (profile environment mapping, the native
 `HOST`/`PORT` exec seam through a fake nested selector, and release-server
-units, the hybrid bootstrap and standalone stop paths, and the
-fresh-test-storage cycle).
+units, the `hybrid:exec` profile choice, the hybrid bootstrap and standalone
+stop paths, and the fresh-test-storage cycle).
 `proof:bootstrap-sources` renders all three profiles and asserts the
 managed tasks bind their environments and the API host process is the unchanged nested selector with its owning task,
 secrets, environment and declared readiness/route, and no second Python

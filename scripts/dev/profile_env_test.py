@@ -3,11 +3,16 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
+import re
+import shlex
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -116,6 +121,39 @@ class AppEnvironmentTest(unittest.TestCase):
             profile_env.shared_apex(["api.acme.test", "admin.other.dev"])
 
 
+def listening_services(case: unittest.TestCase) -> list[dict]:
+    """Status rows for Postgres, Mailpit and Silo that pass the real probes."""
+
+    class Ready(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    def listening_port() -> int:
+        sock = socket.socket()
+        case.addCleanup(sock.close)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(8)
+        return sock.getsockname()[1]
+
+    silo = http.server.HTTPServer(("127.0.0.1", 0), Ready)
+    threading.Thread(target=silo.serve_forever, daemon=True).start()
+    case.addCleanup(silo.server_close)
+    case.addCleanup(silo.shutdown)
+    return [
+        {"name": name, "status": "Up 2 minutes", "ports": [f"127.0.0.1:{host}->{inner}/tcp"]}
+        for name, host, inner in (
+            ("postgres", listening_port(), 5432),
+            ("mailpit", listening_port(), 1025),
+            ("silo", silo.server_port, 9000),
+        )
+    ]
+
+
 class ExecSeamTest(unittest.TestCase):
     """The supervisor's HOST/PORT must reach the app through the real exec seam.
 
@@ -155,42 +193,7 @@ else:
 '''
 
     def test_host_and_port_survive_exec_and_the_nested_selector(self) -> None:
-        import http.server
-        import json
-        import os
-        import socket
-        import subprocess
-        import tempfile
-        import threading
-
-        class Ready(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"ok")
-
-            def log_message(self, *_args: object) -> None:
-                pass
-
-        def listening_port() -> int:
-            sock = socket.socket()
-            self.addCleanup(sock.close)
-            sock.bind(("127.0.0.1", 0))
-            sock.listen(8)
-            return sock.getsockname()[1]
-
-        silo = http.server.HTTPServer(("127.0.0.1", 0), Ready)
-        threading.Thread(target=silo.serve_forever, daemon=True).start()
-        self.addCleanup(silo.server_close)
-        self.addCleanup(silo.shutdown)
-        postgres, mailpit = listening_port(), listening_port()
-        status = {
-            "services": [
-                {"name": "postgres", "ports": [f"127.0.0.1:{postgres}->5432/tcp"]},
-                {"name": "mailpit", "ports": [f"127.0.0.1:{mailpit}->1025/tcp"]},
-                {"name": "silo", "ports": [f"127.0.0.1:{silo.server_port}->9000/tcp"]},
-            ]
-        }
+        status = {"services": listening_services(self)}
 
         with tempfile.TemporaryDirectory() as root:
             out = Path(root, "selector.json")
@@ -241,6 +244,109 @@ else:
         self.assertEqual(selector["API_PUBLIC_URL"], "https://api.acme.test")
         self.assertEqual(selector["legacy_public"], [])
         self.assertEqual((task["HOST"], task["PORT"]), ("127.0.0.1", "43123"))
+
+
+class HybridExecTest(unittest.TestCase):
+    """The command `export.toml` renders for `hybrid:exec`, run as written."""
+
+    FAKE_EFFIGY = '''#!__PYTHON__
+import json, sys
+STATUSES = json.loads(__STATUSES__)
+args = sys.argv[1:]
+if args[-2:] == ["status", "--json"]:
+    print(json.dumps({"ok": True, "result": STATUSES[args[-3]]}))
+elif args[-2:] == ["hosts", "--json"] and STATUSES[args[-3]]["running"]:
+    print(json.dumps({"ok": True, "result": json.loads(__HOSTS__)}))
+else:
+    print(json.dumps({"ok": False, "error": {"message": "unexpected " + " ".join(args)}}))
+'''
+
+    def hybrid_exec(self, running: tuple[str, ...]) -> subprocess.CompletedProcess:
+        export = Path(__file__).resolve().parents[2] / "export.toml"
+        rendered = re.search(
+            r"""^\[tasks\."hybrid:exec"\]$.*?^run = '([^']*)'$""",
+            export.read_text(encoding="utf-8"),
+            re.MULTILINE | re.DOTALL,
+        ).group(1)
+        program = "import os; print(os.environ['DATABASE_URL'])"
+        # The trailing `--` belongs to the caller's command and must reach it.
+        args = f"{shlex.quote(sys.executable)} -c {shlex.quote(program + '; import sys; print(sys.argv[1:])')} -- --last"
+        command = shlex.split(
+            rendered.replace("{{ bundle.root }}", str(export.parent)).replace("{args}", args)
+        )
+        command[0] = sys.executable
+
+        statuses = {}
+        for name in ("hybrid", "hybrid-release"):
+            up = name in running
+            # A stopped profile still lists its containers, without ports.
+            services = listening_services(self) if up else [
+                {"name": "postgres", "status": "Exited (0) 1 minute ago", "ports": []}
+            ]
+            statuses[name] = {"services": services, "running": up}
+        self.ports = {
+            name: profile_env.published_port(statuses[name], "postgres", 5432) for name in running
+        }
+
+        with tempfile.TemporaryDirectory() as root:
+            fake = Path(root, "effigy")
+            fake.write_text(
+                self.FAKE_EFFIGY.replace("__PYTHON__", sys.executable)
+                .replace("__STATUSES__", repr(json.dumps(statuses)))
+                .replace("__HOSTS__", repr(json.dumps(report()))),
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{root}{os.pathsep}{os.environ.get('PATH', '')}",
+                "EFFIGY_PROFILE_REPO": root,
+                "EFFIGY_PROFILE_DATABASE": "acme",
+                **{f"EFFIGY_PROFILE_{role.upper()}_DECLARED": domain for role, domain in DECLARED.items()},
+                "NODE_EXTRA_CA_CERTS": str(Path(root, "ca.pem")),
+            }
+            return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+
+    def assert_used(self, profile: str) -> None:
+        proc = self.hybrid_exec((profile,))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        # stdout is the command's own; the profile note stays on stderr.
+        self.assertEqual(
+            proc.stdout,
+            f"postgres://postgres:secret@127.0.0.1:{self.ports[profile]}/acme\n['--', '--last']\n",
+        )
+        self.assertEqual(proc.stderr, f"profile: using {profile}\n")
+
+    def test_uses_hybrid_when_it_is_running(self) -> None:
+        self.assert_used("hybrid")
+
+    def test_uses_hybrid_release_when_it_is_running(self) -> None:
+        self.assert_used("hybrid-release")
+
+    def test_neither_running_names_both_start_commands(self) -> None:
+        proc = self.hybrid_exec(())
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+        self.assertIn("`effigy dev:hybrid` or `effigy dev:hybrid:release`", proc.stderr)
+
+    def test_both_running_refuses_without_running_the_command(self) -> None:
+        proc = self.hybrid_exec(("hybrid", "hybrid-release"))
+        self.assertEqual((proc.returncode, proc.stdout), (1, ""))
+        self.assertIn("hybrid and hybrid-release both report as running", proc.stderr)
+
+
+class RunningStateTest(unittest.TestCase):
+    def test_only_an_up_container_counts(self) -> None:
+        for state, expected in (
+            ("Up 3 minutes", True),
+            ("running", True),
+            ("Up 2 seconds (health: starting)", True),
+            ("Up 1 hour (Paused)", False),
+            ("Exited (0) 1 minute ago", False),
+            ("Created", False),
+        ):
+            with self.subTest(state=state):
+                self.assertIs(profile_env.is_running({"services": [{"status": state}]}), expected)
+        self.assertFalse(profile_env.is_running({"services": []}))
 
 
 class ServiceWaitTest(unittest.TestCase):

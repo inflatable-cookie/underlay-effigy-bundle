@@ -95,7 +95,7 @@ class GuestWrapperTest(unittest.TestCase):
 
     def oxide(self, hosts: dict, declared_s3: str | None) -> subprocess.CompletedProcess[str]:
         # The oxide binary is already provisioned, so the wrapper skips its download.
-        target_dir = self.cache / "underlay" / "oxide" / "v0.9.9" / "aarch64-unknown-linux-gnu"
+        target_dir = self.cache / "underlay" / "oxide" / "v0.9.11" / "aarch64-unknown-linux-gnu"
         target_dir.mkdir(parents=True)
         executable(target_dir / "oxide", "#!/bin/sh\nexit 0\n")
         env = self.env(hosts)

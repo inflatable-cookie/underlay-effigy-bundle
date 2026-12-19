@@ -170,6 +170,10 @@ compatibility tag until upgraded.
 
 Consumers with `profiles.enabled = true` see these without setting any new input:
 
+- `hybrid:exec` runs against whichever of `hybrid` and `hybrid-release` is
+  running, not always `hybrid`, and names the one it used on stderr. It fails
+  when neither or both are up.
+- The container sessions' Rust panes use Oxide v0.9.11.
 - `dev:test` empties the test environment's volumes before every run (see
   [Test stack](#test-stack)); a suite that relied on rows surviving between runs
   no longer sees them.
