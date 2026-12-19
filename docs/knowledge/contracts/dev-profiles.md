@@ -354,16 +354,27 @@ allow 900s.
 
 For adapter-static output, the release server applies the built `_headers`
 file to matching responses by request path, including the SPA fallback and
-404s. It supports comments, nested path rules and `*` wildcards, merges every
-matching rule in order (a later rule replaces the same header name), never
-serves `_headers` itself as a page, and rereads it after each rebuild.
-Assets and their rules are published together as a snapshot only after the
-builder reports completion, so a mid-build pause, the rebuild transition or a
-malformed rebuild keeps serving the previous snapshot intact.
-A malformed file is reported with its line and rejected rather than silently
-served without its rules; a missing file adds no rules. The bundle invents no
-default header policy: the app's headers belong to the app, and HSTS belongs
-to the deployed host.
+404s, following the Cloudflare Pages `_headers` semantics. It supports
+comments, path rules starting with `/` and a single `*` splat, up to 100 rules
+and 2,000 characters per line, never serves `_headers` itself as a page, and
+rereads it after each rebuild. Matching rules apply in file order: duplicate
+header values are joined with `, `, and `! Header-Name` (requiring a single
+space after `!`) detaches a value set by an earlier matching rule or server
+default so later lines may set it again. Assets and their rules are published
+together as a snapshot only after the builder reports completion, so a
+mid-build pause, the rebuild transition or a malformed rebuild keeps serving
+the previous snapshot intact. A malformed file or unsupported Cloudflare syntax
+(absolute `https://` URL rules, named `:placeholder` path segments, `:splat` in
+header values on a splat rule, multiple `*` splats, or malformed `!` detach
+lines) is reported with its line and rejected rather than silently served
+without its rules; a missing file adds no rules. The local release server
+skips `Strict-Transport-Security` and logs that it was skipped when publishing
+a build that declares it, because a production policy such as
+`max-age=31536000; includeSubDomains` would make a developer's browser remember
+it for the whole local domain. Every other header, including
+`Content-Security-Policy`, is sent unchanged. The bundle invents no default
+header policy: the app's headers belong to the app, and HSTS belongs to the
+deployed host.
 
 ### Admission
 

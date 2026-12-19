@@ -5,10 +5,36 @@ import { pathToFileURL } from "node:url";
 const requireFromConsumer = createRequire(join(process.cwd(), "package.json"));
 const vite = await import(pathToFileURL(requireFromConsumer.resolve("vite")).href);
 const polling = process.argv.includes("--poll");
+const CLOSE_BUNDLE_PLUGIN = "effigy-release-build-complete";
+let hasEventHandler = false;
+let initialSignalled = false;
+let onPostCloseBundle = null;
 const config = {
   configFile: resolve(process.env.EFFIGY_PROFILE_VITE_CONFIG || "vite.config.ts"),
   mode: "production",
-  build: { watch: polling ? { chokidar: { usePolling: true, interval: 500 } } : {} },
+  build: {
+    watch: {
+      exclude: ["**/build/**", "**/.svelte-kit/**"],
+      ...(polling ? { chokidar: { usePolling: true, interval: 500 } } : {}),
+    },
+  },
+  plugins: [
+    {
+      name: CLOSE_BUNDLE_PLUGIN,
+      apply: "build",
+      closeBundle: {
+        order: "post",
+        sequential: true,
+        handler(error) {
+          if (error) return;
+          const name = this.environment?.name;
+          const isSsr = name === "ssr" || Boolean(this.environment?.config?.build?.ssr);
+          if (name && !isSsr) return;
+          onPostCloseBundle?.();
+        },
+      },
+    },
+  ],
 };
 
 /** Tell the release server that the adapter finished writing this build. */
@@ -22,8 +48,10 @@ if (vite.createBuilder) {
   const builder = await vite.createBuilder(config, null);
   const build = builder.build?.bind(builder);
   const singleEnvironment = Object.keys(builder.environments ?? {}).length <= 1;
+  const hasCloseBundlePlugin = Object.values(builder.environments ?? {}).some(
+    (env) => env?.plugins?.some?.((plugin) => plugin?.name === CLOSE_BUNDLE_PLUGIN),
+  );
   let buildAppDone = false;
-  let initialSignalled = false;
   let initialWatcherDone = false;
   let sawMonitoredWatcher = false;
 
@@ -34,6 +62,19 @@ if (vite.createBuilder) {
     }
   }
 
+  // In Vite 8 (Rolldown) + SvelteKit 2, result.close() resolves before
+  // SvelteKit's async closeBundle adapter finishes writing build/. A post,
+  // sequential closeBundle plugin runs strictly after the adapter completes.
+  onPostCloseBundle = () => {
+    if (hasEventHandler) return;
+    if (!initialSignalled) {
+      initialWatcherDone = true;
+      maybeInitialComplete();
+    } else {
+      buildComplete();
+    }
+  };
+
   if (build) {
     builder.build = async (environment) => {
       const result = await build(environment);
@@ -42,7 +83,6 @@ if (vite.createBuilder) {
       result.__effigyReleaseWatcher = true;
       sawMonitoredWatcher = true;
       const on = result.on.bind(result);
-      let hasEventHandler = false;
       let rebuildInProgress = false;
       const pendingEvents = new WeakMap();
 
@@ -62,7 +102,10 @@ if (vite.createBuilder) {
               pendingEvents.set(event, promises);
               queueMicrotask(() => {
                 Promise.all(promises).then(() => {
-                  if (initialSignalled && rebuildInProgress) {
+                  if (!initialSignalled) {
+                    initialWatcherDone = true;
+                    maybeInitialComplete();
+                  } else if (rebuildInProgress) {
                     rebuildInProgress = false;
                     buildComplete();
                   }
@@ -76,15 +119,17 @@ if (vite.createBuilder) {
       };
 
       // Vite's own watcher closes each output; awaiting that close also waits
-      // for SvelteKit 2-style closeBundle adapter runs.
+      // for SvelteKit 2-style closeBundle adapter runs when no post closeBundle
+      // plugin hook or wrapped event handler is active.
       on("event", (event) => {
         if (event?.code === "BUNDLE_START" && initialSignalled) rebuildInProgress = true;
         if (event?.code !== "BUNDLE_END") return;
         Promise.resolve(event.result?.close?.()).then(() => {
+          if (hasCloseBundlePlugin || hasEventHandler) return;
           if (!initialWatcherDone) {
             initialWatcherDone = true;
             maybeInitialComplete();
-          } else if (!hasEventHandler && initialSignalled && rebuildInProgress) {
+          } else if (initialSignalled && rebuildInProgress) {
             rebuildInProgress = false;
             buildComplete();
           }
