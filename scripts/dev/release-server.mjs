@@ -12,9 +12,19 @@
 // `--host H --port N` on a fixed port (container release).
 
 import { spawn } from "node:child_process";
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createServer, request } from "node:http";
+import {
+  cpSync,
+  createReadStream,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { createServer, request, validateHeaderName, validateHeaderValue } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -77,7 +87,12 @@ export function parseHeaders(text, source = "_headers") {
       const name = trimmed.slice(0, separator).trim();
       if (!HEADER_NAME.test(name)) fail(line, `invalid header name: ${name}`);
       const value = trimmed.slice(separator + 1).trim();
-      if (/[\u0000-\u0008\u000A-\u001F\u007F]/.test(value)) fail(line, "header value contains a control character");
+      try {
+        validateHeaderName(name);
+        validateHeaderValue(name, value);
+      } catch (error) {
+        fail(line, `invalid header value for ${name}: ${error?.message || error}`);
+      }
       current.headers.push({ name, value });
       continue;
     }
@@ -165,10 +180,45 @@ export function resolveStatic(buildDir, urlPath) {
   return fallback || null;
 }
 
-function serveStatic(req, res, rules) {
+const staticSnapshots = new Set();
+
+function releaseSnapshot(snapshot) {
+  if (!snapshot.retired || snapshot.references > 0) return;
+  if (!staticSnapshots.delete(snapshot)) return;
+  rmSync(snapshot.parent, { recursive: true, force: true });
+}
+
+function retireSnapshot(snapshot) {
+  snapshot.retired = true;
+  releaseSnapshot(snapshot);
+}
+
+function createStaticSnapshot(buildDir) {
+  const parent = mkdtempSync(join(tmpdir(), "release-build-"));
+  const dir = join(parent, "build");
+  try {
+    cpSync(buildDir, dir, { recursive: true });
+  } catch (error) {
+    rmSync(parent, { recursive: true, force: true });
+    throw error;
+  }
+  return { parent, dir, rules: [], references: 0, retired: false };
+}
+
+function cleanupSnapshots() {
+  for (const snapshot of staticSnapshots) rmSync(snapshot.parent, { recursive: true, force: true });
+  staticSnapshots.clear();
+}
+
+function serveStatic(req, res, snapshot) {
   const url = req.url || "/";
-  const applied = matchHeaders(rules, url);
-  const file = resolveStatic(BUILD_DIR, url);
+  snapshot.references += 1;
+  res.once("close", () => {
+    snapshot.references -= 1;
+    releaseSnapshot(snapshot);
+  });
+  const applied = matchHeaders(snapshot.rules, url);
+  const file = resolveStatic(snapshot.dir, url);
   if (!file) {
     res.writeHead(404, mergeHeaders({ "content-type": "text/plain" }, applied)).end("not found");
     return;
@@ -304,6 +354,7 @@ function adapterStamp(kind) {
 function watchAdapterOutput(kind, onBuilt, onStartupError) {
   let published = adapterStamp(kind);
   let previous = published;
+  let hasPublished = false;
   let failedStamp = null;
   let stopped = false;
   let timer;
@@ -314,12 +365,13 @@ function watchAdapterOutput(kind, onBuilt, onStartupError) {
         try {
           await onBuilt();
           published = stamp;
+          hasPublished = true;
           failedStamp = null;
         } catch (error) {
           if (error?.code === "EFFIGY_HEADERS") {
             failedStamp = stamp;
             log(`could not serve the build: ${error?.message || error}`);
-            if (published === null) onStartupError?.(error);
+            if (!hasPublished) onStartupError?.(error);
           } else {
             // An adapter can remove and replace the output while it is being read.
             log(`could not serve the build: ${error?.message || error}`);
@@ -372,7 +424,7 @@ async function main() {
   const nodeApp = new NodeApp(nodeEnv);
   const builtKind = adapterKind(cwd);
   let kind = null;
-  let staticHeaders = [];
+  let staticState = null;
 
   const server = createServer((req, res) => {
     if (!kind) {
@@ -380,7 +432,7 @@ async function main() {
     } else if (kind === "node") {
       nodeApp.proxy(req, res);
     } else {
-      serveStatic(req, res, staticHeaders);
+      serveStatic(req, res, staticState);
     }
   });
   server.on("upgrade", (req, socket, head) => (kind === "node" ? nodeApp.upgrade(req, socket, head) : socket.destroy()));
@@ -403,10 +455,19 @@ async function main() {
   let startupFailed;
   const startupFailure = new Promise((_, reject) => { startupFailed = reject; });
   const stopWatching = watchAdapterOutput(builtKind, async () => {
-    const rules = builtKind === "static" ? readHeaders(BUILD_DIR) : [];
-    if (builtKind === "node") await nodeApp.restart();
-    staticHeaders = rules;
-    kind = builtKind;
+    if (builtKind === "static") {
+      const rules = readHeaders(BUILD_DIR);
+      const next = createStaticSnapshot(BUILD_DIR);
+      next.rules = rules;
+      const previous = staticState;
+      staticSnapshots.add(next);
+      staticState = next;
+      kind = "static";
+      if (previous) retireSnapshot(previous);
+    } else {
+      await nodeApp.restart();
+      kind = "node";
+    }
     firstBuildReady();
     log(`serving ${builtKind} build`);
   }, (error) => startupFailed(error));
@@ -439,6 +500,7 @@ async function main() {
       server.closeAllConnections?.();
       await new Promise((closed) => server.close(closed));
     }
+    cleanupSnapshots();
   }
   process.exit(0);
 }

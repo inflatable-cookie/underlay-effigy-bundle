@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -121,6 +121,10 @@ test("malformed _headers files are rejected with their line", () => {
     () => parseHeaders("/*\n", "app/_headers"),
     /app\/_headers:1: path rule has no headers/,
   );
+  assert.throws(
+    () => parseHeaders("/*\n  X-Example: snowman \u2603\n", "app/_headers"),
+    /app\/_headers:2: invalid header value for X-Example/,
+  );
 });
 
 test("missing _headers means no rules, malformed files fail to read", (t) => {
@@ -142,47 +146,32 @@ test("the build's _headers file is never served as a page", () => {
   assert.equal(resolveStatic(root, "/_headers?download=1"), null);
 });
 
-test("release server applies built _headers to pages, fallback, 404s and rebuilds", async (t) => {
+test("release server publishes consistent _headers/asset snapshots across rebuilds", async (t) => {
   const root = buildDir({
     "package.json": "{}",
     "scripts/generate-public-config.ts": "export {};",
     "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
     "node_modules/vite/index.js": `
-      import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-      function write(version) {
-        mkdirSync("build/static", { recursive: true });
-        writeFileSync("build/index.html", "spa " + version);
-        writeFileSync("build/static/app.js", "js " + version);
-        writeFileSync("build/_headers", version === "one" ? [
-          "# App policy",
-          "/*",
-          "  X-Frame-Options: DENY",
-          "  X-Content-Type-Options: nosniff",
-          "",
-          "/static/*",
-          "  X-Frame-Options: SAMEORIGIN",
-          "  Referrer-Policy: strict-origin-when-cross-origin",
-          "",
-          "/projects/*",
-          "  X-Route: projects",
-          "",
-        ].join("\\n") : [
-          "/*",
-          "  X-Frame-Options: DENY",
-          "  X-Content-Type-Options: nosniff",
-          "  X-Rebuilt: yes",
-          "",
-        ].join("\\n"));
-      }
+      import { mkdirSync, writeFileSync } from "node:fs";
       export function createBuilder() {
         return { buildApp() {
-          write("one");
-          const poll = setInterval(() => {
-            if (existsSync("refresh")) {
-              clearInterval(poll);
-              write("two");
-            }
-          }, 50);
+          mkdirSync("build/static", { recursive: true });
+          writeFileSync("build/index.html", "spa one");
+          writeFileSync("build/static/app.js", "js one");
+          writeFileSync("build/_headers", [
+            "# App policy",
+            "/*",
+            "  X-Frame-Options: DENY",
+            "  X-Content-Type-Options: nosniff",
+            "",
+            "/static/*",
+            "  X-Frame-Options: SAMEORIGIN",
+            "  Referrer-Policy: strict-origin-when-cross-origin",
+            "",
+            "/projects/*",
+            "  X-Route: projects",
+            "",
+          ].join("\\n"));
           setInterval(() => {}, 60_000);
         } };
       }
@@ -202,7 +191,6 @@ test("release server applies built _headers to pages, fallback, 404s and rebuild
   let log = "";
   child.stdout.on("data", (chunk) => { log += chunk; });
   child.stderr.on("data", (chunk) => { log += chunk; });
-  let base;
   async function waitFor(predicate, description) {
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline && child.exitCode === null) {
@@ -212,7 +200,7 @@ test("release server applies built _headers to pages, fallback, 404s and rebuild
     }
     assert.fail(`never ${description}: ${log}`);
   }
-  base = await waitFor(() => {
+  const base = await waitFor(() => {
     const match = log.match(/listening on 127\.0\.0\.1:(\d+)[\s\S]*serving static build/);
     return match && `http://127.0.0.1:${match[1]}`;
   }, "served the static build");
@@ -240,21 +228,48 @@ test("release server applies built _headers to pages, fallback, 404s and rebuild
   assert.equal(await headersFileResponse.text(), "not found");
   assert.equal(headersFileResponse.headers.get("x-frame-options"), "DENY");
 
-  writeFileSync(join(root, "refresh"), "");
+  // The adapter has overwritten build/ but the watcher has not published the
+  // next snapshot: the previous page and rules must still be served together.
+  writeFileSync(join(root, "build/index.html"), "spa two");
+  writeFileSync(join(root, "build/_headers"), "/*\n  X-Frame-Options: DENY\n  X-Version: two\n");
+  const duringRebuild = await fetch(`${base}/`);
+  assert.equal(await duringRebuild.text(), "spa one");
+  assert.equal(duringRebuild.headers.get("x-version"), null);
+  assert.equal(duringRebuild.headers.get("x-content-type-options"), "nosniff");
+
   await waitFor(async () => {
     const response = await fetch(`${base}/`);
-    return await response.text() === "spa two" && response.headers.get("x-rebuilt") === "yes";
+    return await response.text() === "spa two" && response.headers.get("x-version") === "two";
   }, "served the rebuilt page and reread _headers");
   const rebuilt = await fetch(`${base}/`);
   assert.equal(rebuilt.headers.get("x-frame-options"), "DENY");
-  assert.equal(rebuilt.headers.get("x-rebuilt"), "yes");
+  assert.equal(rebuilt.headers.get("x-version"), "two");
   assert.equal(rebuilt.headers.get("referrer-policy"), null);
+
+  // A malformed rebuild is reported and the previous snapshot stays whole.
+  writeFileSync(join(root, "build/index.html"), "spa three");
+  writeFileSync(join(root, "build/_headers"), "/*\n  BrokenHeader\n");
+  await waitFor(() => /_headers:2: malformed header line: BrokenHeader/.test(log), "reported the malformed rebuild");
+  await delay(900);
+  const afterMalformed = await fetch(`${base}/`);
+  assert.equal(await afterMalformed.text(), "spa two");
+  assert.equal(afterMalformed.headers.get("x-version"), "two");
+  assert.equal(afterMalformed.headers.get("x-frame-options"), "DENY");
+
+  writeFileSync(join(root, "build/index.html"), "spa four");
+  writeFileSync(join(root, "build/_headers"), "/*\n  X-Version: four\n");
+  await waitFor(async () => {
+    const response = await fetch(`${base}/`);
+    return await response.text() === "spa four" && response.headers.get("x-version") === "four";
+  }, "served the repaired rebuild");
 });
 
-test("malformed built _headers fails the first release build", async (t) => {
+test("malformed built _headers fails the first release build even with prior output", async (t) => {
   const root = buildDir({
     "package.json": "{}",
     "scripts/generate-public-config.ts": "export {};",
+    "build/index.html": "stale output",
+    "build/_headers": "/*\n  X-Old: yes\n",
     "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
     "node_modules/vite/index.js": `
       import { mkdirSync, writeFileSync } from "node:fs";
@@ -268,6 +283,9 @@ test("malformed built _headers fails the first release build", async (t) => {
       }
     `,
   });
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(join(root, "build/index.html"), old, old);
+  utimesSync(join(root, "build/_headers"), old, old);
   const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));
   const child = spawn(process.execPath, [script, "--host", "127.0.0.1", "--port", "0"], {
     cwd: root, stdio: ["ignore", "pipe", "pipe"],
