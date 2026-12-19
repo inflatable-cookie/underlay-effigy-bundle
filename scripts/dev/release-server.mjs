@@ -12,9 +12,18 @@
 // `--host H --port N` on a fixed port (container release).
 
 import { spawn } from "node:child_process";
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { createServer, request } from "node:http";
+import {
+  cpSync,
+  createReadStream,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { createServer, request, validateHeaderName, validateHeaderValue } from "node:http";
 import { connect, createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -49,6 +58,94 @@ const TYPES = {
   ".map": "application/json",
 };
 
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function headersError(message) {
+  const error = new Error(message);
+  error.code = "EFFIGY_HEADERS";
+  return error;
+}
+
+/** Parse an adapter-static `_headers` file into ordered path rules. */
+export function parseHeaders(text, source = "_headers") {
+  const rules = [];
+  let current = null;
+  const fail = (line, message) => {
+    throw headersError(`${source}:${line}: ${message}`);
+  };
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index];
+    const trimmed = raw.trim();
+    const line = index + 1;
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (/^[ \t]/.test(raw)) {
+      if (!current) fail(line, "header line before any path rule");
+      const separator = trimmed.indexOf(":");
+      if (separator <= 0) fail(line, `malformed header line: ${trimmed}`);
+      const name = trimmed.slice(0, separator).trim();
+      if (!HEADER_NAME.test(name)) fail(line, `invalid header name: ${name}`);
+      const value = trimmed.slice(separator + 1).trim();
+      try {
+        validateHeaderName(name);
+        validateHeaderValue(name, value);
+      } catch (error) {
+        fail(line, `invalid header value for ${name}: ${error?.message || error}`);
+      }
+      current.headers.push({ name, value });
+      continue;
+    }
+    if (!trimmed.startsWith("/")) fail(line, `malformed path rule: ${trimmed}`);
+    if (/\s/.test(trimmed) || /[\u0000-\u001F\u007F]/.test(trimmed)) fail(line, `invalid path pattern: ${trimmed}`);
+    if (current && current.headers.length === 0) fail(current.line, `path rule has no headers: ${current.pattern}`);
+    const pattern = trimmed;
+    const expression = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+    current = { pattern, regex: new RegExp(`^${expression}$`), headers: [], line };
+    rules.push(current);
+  }
+  if (current && current.headers.length === 0) fail(current.line, `path rule has no headers: ${current.pattern}`);
+  return rules;
+}
+
+function urlPath(url) {
+  const raw = (url || "/").split(/[?#]/, 1)[0] || "/";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** Headers from every matching rule in order; a later rule replaces the same name. */
+export function matchHeaders(rules, url) {
+  const path = urlPath(url);
+  const matched = new Map();
+  for (const rule of rules) {
+    if (!rule.regex.test(path)) continue;
+    for (const { name, value } of rule.headers) matched.set(name.toLowerCase(), [name, value]);
+  }
+  return Object.fromEntries(matched.values());
+}
+
+/** Read a build directory's `_headers`, reporting errors with `source`. */
+export function readHeaders(buildDir, source = join(buildDir, "_headers")) {
+  const file = join(buildDir, "_headers");
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return [];
+    throw headersError(`could not read ${file}: ${error?.message || error}`);
+  }
+  return parseHeaders(text, source);
+}
+
+function mergeHeaders(base, extra) {
+  const merged = new Map(Object.entries(base).map(([name, value]) => [name.toLowerCase(), [name, value]]));
+  for (const [name, value] of Object.entries(extra)) merged.set(name.toLowerCase(), [name, value]);
+  return Object.fromEntries(merged.values());
+}
+
 const log = (message) => console.log(`[release] ${message}`);
 
 function args(argv) {
@@ -72,6 +169,7 @@ export function resolveStatic(buildDir, urlPath) {
     return null;
   }
   const relative = normalize(decoded).replace(/^([/\\])+/, "");
+  if (relative.replace(/[\\/]+$/, "").toLowerCase() === "_headers") return null;
   const base = resolve(buildDir);
   for (const candidate of [relative, `${relative}.html`, join(relative, "index.html")]) {
     const full = resolve(base, candidate);
@@ -82,17 +180,55 @@ export function resolveStatic(buildDir, urlPath) {
   return fallback || null;
 }
 
-function serveStatic(req, res) {
-  const file = resolveStatic(BUILD_DIR, req.url || "/");
+const staticSnapshots = new Set();
+
+function releaseSnapshot(snapshot) {
+  if (!snapshot.retired || snapshot.references > 0) return;
+  if (!staticSnapshots.delete(snapshot)) return;
+  rmSync(snapshot.parent, { recursive: true, force: true });
+}
+
+function retireSnapshot(snapshot) {
+  snapshot.retired = true;
+  releaseSnapshot(snapshot);
+}
+
+function createStaticSnapshot(buildDir) {
+  const parent = mkdtempSync(join(tmpdir(), "release-build-"));
+  const dir = join(parent, "build");
+  try {
+    cpSync(buildDir, dir, { recursive: true });
+  } catch (error) {
+    rmSync(parent, { recursive: true, force: true });
+    throw error;
+  }
+  return { parent, dir, rules: [], references: 0, retired: false };
+}
+
+function cleanupSnapshots() {
+  for (const snapshot of staticSnapshots) rmSync(snapshot.parent, { recursive: true, force: true });
+  staticSnapshots.clear();
+}
+
+function serveStatic(req, res, snapshot) {
+  const url = req.url || "/";
+  snapshot.references += 1;
+  res.once("close", () => {
+    snapshot.references -= 1;
+    releaseSnapshot(snapshot);
+  });
+  const applied = matchHeaders(snapshot.rules, url);
+  const file = resolveStatic(snapshot.dir, url);
   if (!file) {
-    res.writeHead(404, { "content-type": "text/plain" }).end("not found");
+    res.writeHead(404, mergeHeaders({ "content-type": "text/plain" }, applied)).end("not found");
     return;
   }
-  const immutable = (req.url || "").startsWith("/_app/immutable/");
-  res.writeHead(200, {
+  const immutable = url.startsWith("/_app/immutable/");
+  const headers = mergeHeaders({
     "content-type": TYPES[extname(file)] || "application/octet-stream",
     "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
-  });
+  }, applied);
+  res.writeHead(200, headers);
   if (req.method === "HEAD") res.end();
   else createReadStream(file).pipe(res);
 }
@@ -199,54 +335,11 @@ export function adapterKind(cwd) {
   return "static";
 }
 
-function newestMtime(dir) {
-  let newest = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    newest = Math.max(newest, entry.isDirectory() ? newestMtime(path) : statSync(path).mtimeMs);
-  }
-  return newest;
-}
-
-function adapterStamp(kind) {
-  if (!existsSync(BUILD_DIR)) return null;
-  const ready = kind === "node" ? existsSync(join(BUILD_DIR, "handler.js")) : resolveStatic(BUILD_DIR, "/");
-  return ready ? newestMtime(BUILD_DIR) : null;
-}
-
-/** Publish only settled adapter output written after the watcher starts. */
-function watchAdapterOutput(kind, onBuilt) {
-  let published = adapterStamp(kind);
-  let previous = published;
-  let stopped = false;
-  let timer;
-  async function inspect() {
-    try {
-      const stamp = adapterStamp(kind);
-      if (stamp !== null && stamp === previous && stamp !== published) {
-        await onBuilt();
-        published = stamp;
-      }
-      previous = stamp;
-    } catch (error) {
-      // An adapter can remove and replace the output while it is being read.
-      if (error?.code !== "ENOENT") log(`could not serve the build: ${error?.message || error}`);
-    } finally {
-      if (!stopped) timer = setTimeout(inspect, 750);
-    }
-  }
-  timer = setTimeout(inspect, 750);
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-  };
-}
-
 function watchBuild(cwd, polling) {
   const script = fileURLToPath(new URL("./release-build.mjs", import.meta.url));
   return spawn(process.execPath, [script, ...(polling ? ["--poll"] : [])], {
     cwd,
-    stdio: "inherit",
+    stdio: ["inherit", "inherit", "inherit", "ipc"],
   });
 }
 
@@ -273,6 +366,7 @@ async function main() {
   const nodeApp = new NodeApp(nodeEnv);
   const builtKind = adapterKind(cwd);
   let kind = null;
+  let staticState = null;
 
   const server = createServer((req, res) => {
     if (!kind) {
@@ -280,7 +374,7 @@ async function main() {
     } else if (kind === "node") {
       nodeApp.proxy(req, res);
     } else {
-      serveStatic(req, res);
+      serveStatic(req, res, staticState);
     }
   });
   server.on("upgrade", (req, socket, head) => (kind === "node" ? nodeApp.upgrade(req, socket, head) : socket.destroy()));
@@ -300,13 +394,60 @@ async function main() {
 
   let firstBuildReady;
   const ready = new Promise((done) => { firstBuildReady = () => done(true); });
-  const stopWatching = watchAdapterOutput(builtKind, async () => {
-    if (builtKind === "node") await nodeApp.restart();
-    kind = builtKind;
+  let startupFailed;
+  const startupFailure = new Promise((_, reject) => { startupFailed = reject; });
+  let hasPublished = false;
+  let pendingBuild = false;
+  let publishing = false;
+
+  async function publishOnce() {
+    if (builtKind === "static") {
+      const next = createStaticSnapshot(BUILD_DIR);
+      try {
+        next.rules = readHeaders(next.dir, join(BUILD_DIR, "_headers"));
+      } catch (error) {
+        rmSync(next.parent, { recursive: true, force: true });
+        throw error;
+      }
+      const previous = staticState;
+      staticSnapshots.add(next);
+      staticState = next;
+      kind = "static";
+      if (previous) retireSnapshot(previous);
+    } else {
+      await nodeApp.restart();
+      kind = "node";
+    }
+    hasPublished = true;
     firstBuildReady();
     log(`serving ${builtKind} build`);
-  });
+  }
+
+  function requestPublish() {
+    pendingBuild = true;
+    if (publishing) return;
+    publishing = true;
+    void (async () => {
+      try {
+        while (pendingBuild) {
+          pendingBuild = false;
+          try {
+            await publishOnce();
+          } catch (error) {
+            log(`could not serve the build: ${error?.message || error}`);
+            if (error?.code === "EFFIGY_HEADERS" && !hasPublished) startupFailed(error);
+          }
+        }
+      } finally {
+        publishing = false;
+      }
+    })();
+  }
+
   const watcher = watchBuild(cwd, !managed);
+  watcher.on("message", (message) => {
+    if (message?.type === "build-complete") requestPublish();
+  });
   const exited = new Promise((_, reject) => {
     watcher.once("error", reject);
     watcher.once("exit", (code, signal) => reject(new Error(`Vite exited (${signal || code})`)));
@@ -315,12 +456,11 @@ async function main() {
   try {
     // Effigy treats an HTTP status mismatch as terminal. Open the managed
     // socket only after the first production output can serve requests.
-    if (managed && await Promise.race([ready, stopping.then(() => false), exited])) {
+    if (managed && await Promise.race([ready, stopping.then(() => false), exited, startupFailure])) {
       await listen();
     }
-    await Promise.race([stopping, exited]);
+    await Promise.race([stopping, exited, startupFailure]);
   } finally {
-    stopWatching();
     // A watcher interrupted mid-build may take time to settle.
     setTimeout(() => process.exit(0), 8_000).unref();
     if (watcher.pid && watcher.exitCode === null && watcher.signalCode === null) {
@@ -335,6 +475,7 @@ async function main() {
       server.closeAllConnections?.();
       await new Promise((closed) => server.close(closed));
     }
+    cleanupSnapshots();
   }
   process.exit(0);
 }

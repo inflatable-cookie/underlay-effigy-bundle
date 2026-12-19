@@ -11,15 +11,106 @@ const config = {
   build: { watch: polling ? { chokidar: { usePolling: true, interval: 500 } } : {} },
 };
 
+/** Tell the release server that the adapter finished writing this build. */
+function buildComplete() {
+  process.send?.({ type: "build-complete" });
+}
+
 // Like the Vite CLI, run the full app build so SvelteKit can prepare both
 // environments and run the adapter. Vite 5 predates the app builder.
 if (vite.createBuilder) {
   const builder = await vite.createBuilder(config, null);
+  const build = builder.build?.bind(builder);
+  const singleEnvironment = Object.keys(builder.environments ?? {}).length <= 1;
+  let buildAppDone = false;
+  let initialSignalled = false;
+  let initialWatcherDone = false;
+  let sawMonitoredWatcher = false;
+
+  function maybeInitialComplete() {
+    if (!initialSignalled && buildAppDone && (!sawMonitoredWatcher || initialWatcherDone)) {
+      initialSignalled = true;
+      buildComplete();
+    }
+  }
+
+  if (build) {
+    builder.build = async (environment) => {
+      const result = await build(environment);
+      if (!result || typeof result.on !== "function" || result.__effigyReleaseWatcher) return result;
+      if (!(singleEnvironment || environment?.name === "ssr")) return result;
+      result.__effigyReleaseWatcher = true;
+      sawMonitoredWatcher = true;
+      const on = result.on.bind(result);
+      let hasEventHandler = false;
+      let rebuildInProgress = false;
+      const pendingEvents = new WeakMap();
+
+      // SvelteKit 3 finalises its adapter in the SSR watcher's event handler.
+      // Wrap future listeners so completion fires only after those promises
+      // settle, never on the first quiet filesystem poll.
+      result.on = (name, listener) => {
+        if (name !== "event") return on(name, listener);
+        hasEventHandler = true;
+        return on(name, (event) => {
+          if (event?.code === "BUNDLE_START" && initialSignalled) rebuildInProgress = true;
+          const outcome = listener(event);
+          if (event?.code === "BUNDLE_END") {
+            let promises = pendingEvents.get(event);
+            if (!promises) {
+              promises = [];
+              pendingEvents.set(event, promises);
+              queueMicrotask(() => {
+                Promise.all(promises).then(() => {
+                  if (initialSignalled && rebuildInProgress) {
+                    rebuildInProgress = false;
+                    buildComplete();
+                  }
+                }, () => {});
+              });
+            }
+            promises.push(Promise.resolve(outcome));
+          }
+          return outcome;
+        });
+      };
+
+      // Vite's own watcher closes each output; awaiting that close also waits
+      // for SvelteKit 2-style closeBundle adapter runs.
+      on("event", (event) => {
+        if (event?.code === "BUNDLE_START" && initialSignalled) rebuildInProgress = true;
+        if (event?.code !== "BUNDLE_END") return;
+        Promise.resolve(event.result?.close?.()).then(() => {
+          if (!initialWatcherDone) {
+            initialWatcherDone = true;
+            maybeInitialComplete();
+          } else if (!hasEventHandler && initialSignalled && rebuildInProgress) {
+            rebuildInProgress = false;
+            buildComplete();
+          }
+        }, () => {});
+      });
+      return result;
+    };
+  }
+
   await builder.buildApp();
+  buildAppDone = true;
+  maybeInitialComplete();
 } else {
   const watcher = await vite.build(config);
-  watcher.on("event", (event) => {
-    if (event.code === "BUNDLE_END" || event.code === "ERROR") event.result?.close?.();
-    if (event.code === "ERROR") console.error(event.error);
+  watcher.on("event", async (event) => {
+    if (event.code === "ERROR") {
+      console.error(event.error);
+      return;
+    }
+    if (event.code !== "BUNDLE_END") return;
+    try {
+      await event.result?.close?.();
+    } catch (error) {
+      console.error(error);
+      return;
+    }
+    buildComplete();
   });
 }
