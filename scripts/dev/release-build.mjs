@@ -102,7 +102,10 @@ if (vite.createBuilder) {
               pendingEvents.set(event, promises);
               queueMicrotask(() => {
                 Promise.all(promises).then(() => {
-                  if (initialSignalled && rebuildInProgress) {
+                  if (!initialSignalled) {
+                    initialWatcherDone = true;
+                    maybeInitialComplete();
+                  } else if (rebuildInProgress) {
                     rebuildInProgress = false;
                     buildComplete();
                   }
@@ -117,16 +120,16 @@ if (vite.createBuilder) {
 
       // Vite's own watcher closes each output; awaiting that close also waits
       // for SvelteKit 2-style closeBundle adapter runs when no post closeBundle
-      // plugin hook is active.
+      // plugin hook or wrapped event handler is active.
       on("event", (event) => {
         if (event?.code === "BUNDLE_START" && initialSignalled) rebuildInProgress = true;
         if (event?.code !== "BUNDLE_END") return;
         Promise.resolve(event.result?.close?.()).then(() => {
-          if (hasCloseBundlePlugin) return;
+          if (hasCloseBundlePlugin || hasEventHandler) return;
           if (!initialWatcherDone) {
             initialWatcherDone = true;
             maybeInitialComplete();
-          } else if (!hasEventHandler && initialSignalled && rebuildInProgress) {
+          } else if (initialSignalled && rebuildInProgress) {
             rebuildInProgress = false;
             buildComplete();
           }

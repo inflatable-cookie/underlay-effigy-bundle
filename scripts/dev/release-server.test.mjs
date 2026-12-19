@@ -708,6 +708,132 @@ test("release build waits for post closeBundle when result.close resolves early"
   }, "served the rebuilt build");
 });
 
+test("event-handler builds complete when the closeBundle plugin is also present", async (t) => {
+  const root = buildDir({
+    "package.json": "{}",
+    "scripts/generate-public-config.ts": "export {};",
+    "node_modules/vite/package.json": '{"type":"module","exports":"./index.js"}',
+    "node_modules/vite/index.js": `
+      import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+      import { setTimeout as delay } from "node:timers/promises";
+      export function createBuilder(config) {
+        const plugin = config.plugins.find((entry) => entry.name === "effigy-release-build-complete");
+        const ssrEnv = { name: "ssr", config: { build: { ssr: true } }, plugins: config.plugins };
+        const clientEnv = { name: "client", config: { build: { ssr: false } }, plugins: config.plugins };
+        const builder = {
+          environments: { ssr: ssrEnv, client: clientEnv },
+          async build() {
+            const listeners = new Map();
+            return {
+              on(name, listener) {
+                if (!listeners.has(name)) listeners.set(name, []);
+                listeners.get(name).push(listener);
+                return this;
+              },
+              async emit(name, event) {
+                const outcomes = [];
+                for (const listener of listeners.get(name) ?? []) outcomes.push(listener(event));
+                await Promise.all(outcomes);
+              },
+            };
+          },
+          async buildApp() {
+            const watcher = await builder.build(ssrEnv);
+            const result = { close: async () => {} };
+            async function runBuild(kind) {
+              await watcher.emit("event", { code: "BUNDLE_START", kind });
+              // Invoke the post closeBundle hook before the SvelteKit 3-style
+              // async event handler finishes writing build/.
+              plugin.closeBundle.handler.call({ environment: ssrEnv });
+              await watcher.emit("event", { code: "BUNDLE_END", kind, result });
+            }
+            watcher.on("event", async (event) => {
+              if (event.code !== "BUNDLE_END") return;
+              if (event.kind === "initial") {
+                await delay(150);
+                mkdirSync("build", { recursive: true });
+                writeFileSync("build/index.html", "s3-initial");
+                writeFileSync("build/_headers", "/*\\n  X-Version: initial\\n");
+              } else if (event.kind === "failed") {
+                writeFileSync("build/index.html", "s3-failed");
+                writeFileSync("build/_headers", "/*\\n  X-Version: failed\\n");
+                await delay(50);
+                throw new Error("adapter failed");
+              } else if (event.kind === "rebuild") {
+                writeFileSync("build/index.html", "s3-rebuilt");
+                await delay(150);
+                writeFileSync("build/_headers", "/*\\n  X-Version: rebuilt\\n");
+              }
+            });
+            await runBuild("initial");
+            let busy = false;
+            setInterval(async () => {
+              if (busy) return;
+              const cmd = [["cmd-failed", "failed"], ["cmd-rebuild", "rebuild"]].find(([file]) => existsSync(file));
+              if (!cmd) return;
+              const [file, kind] = cmd;
+              unlinkSync(file);
+              busy = true;
+              try {
+                await runBuild(kind);
+              } catch {
+                // Swallow rejected event handler; no completion should fire.
+              } finally {
+                busy = false;
+              }
+            }, 50);
+          },
+        };
+        return builder;
+      }
+    `,
+  });
+  const script = fileURLToPath(new URL("./release-server.mjs", import.meta.url));
+  const child = spawn(process.execPath, [script, "--host", "127.0.0.1", "--port", "0"], {
+    cwd: root, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const exited = once(child, "exit");
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await exited;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  let log = "";
+  child.stdout.on("data", (chunk) => { log += chunk; });
+  child.stderr.on("data", (chunk) => { log += chunk; });
+  async function waitFor(predicate, description, timeoutMs = 8_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline && child.exitCode === null) {
+      const value = await predicate();
+      if (value) return value;
+      await delay(50);
+    }
+    assert.fail(`never ${description}: ${log}`);
+  }
+  const base = await waitFor(() => {
+    const match = log.match(/listening on 127\.0\.0\.1:(\d+)[\s\S]*serving static build/);
+    return match && `http://127.0.0.1:${match[1]}`;
+  }, "served the initial event-handler build");
+  assert.doesNotMatch(log, /could not serve the build/);
+  const initial = await fetch(`${base}/`);
+  assert.equal(await initial.text(), "s3-initial");
+  assert.equal(initial.headers.get("x-version"), "initial");
+
+  writeFileSync(join(root, "cmd-failed"), "");
+  await waitFor(() => readFileSync(join(root, "build/index.html"), "utf8") === "s3-failed", "wrote failed file");
+  await delay(250);
+  const afterFailure = await fetch(`${base}/`);
+  assert.equal(await afterFailure.text(), "s3-initial");
+  assert.equal(afterFailure.headers.get("x-version"), "initial");
+
+  writeFileSync(join(root, "cmd-rebuild"), "");
+  await waitFor(async () => {
+    const response = await fetch(`${base}/`);
+    return await response.text() === "s3-rebuilt" && response.headers.get("x-version") === "rebuilt";
+  }, "served the rebuilt event-handler build");
+});
+
 test("malformed built _headers fails the first release build even with prior output", async (t) => {
   const root = buildDir({
     "package.json": "{}",
