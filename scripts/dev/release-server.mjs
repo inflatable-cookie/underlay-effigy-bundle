@@ -59,6 +59,9 @@ const TYPES = {
 };
 
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const MAX_HEADER_RULES = 100;
+const MAX_HEADER_LINE_LENGTH = 2000;
+const LOCAL_SKIPPED_HEADERS = new Set(["strict-transport-security"]);
 
 function headersError(message) {
   const error = new Error(message);
@@ -78,29 +81,66 @@ export function parseHeaders(text, source = "_headers") {
     const raw = lines[index];
     const trimmed = raw.trim();
     const line = index + 1;
+    if (raw.length > MAX_HEADER_LINE_LENGTH) {
+      fail(line, `line exceeds ${MAX_HEADER_LINE_LENGTH} character limit (${raw.length})`);
+    }
     if (!trimmed || trimmed.startsWith("#")) continue;
     if (/^[ \t]/.test(raw)) {
       if (!current) fail(line, "header line before any path rule");
+      if (trimmed.startsWith("!")) {
+        if (!trimmed.startsWith("! ")) {
+          fail(line, `malformed detach header line (expected "! Header-Name"): ${trimmed}`);
+        }
+        const name = trimmed.slice(2);
+        if (/^[ \t]/.test(name)) {
+          fail(line, `malformed detach header line (expected a single space after "!"): ${trimmed}`);
+        }
+        if (name.includes(":")) {
+          fail(line, `detach header line must not have a value: ${trimmed}`);
+        }
+        if (!HEADER_NAME.test(name)) fail(line, `invalid header name: ${name}`);
+        try {
+          validateHeaderName(name);
+        } catch (error) {
+          fail(line, `invalid header name ${name}: ${error?.message || error}`);
+        }
+        current.headers.push({ name, detach: true });
+        continue;
+      }
       const separator = trimmed.indexOf(":");
       if (separator <= 0) fail(line, `malformed header line: ${trimmed}`);
       const name = trimmed.slice(0, separator).trim();
       if (!HEADER_NAME.test(name)) fail(line, `invalid header name: ${name}`);
       const value = trimmed.slice(separator + 1).trim();
+      if (current.hasSplat && /:splat\b/.test(value)) {
+        fail(line, `unsupported :splat placeholder in header value for ${name}`);
+      }
       try {
         validateHeaderName(name);
         validateHeaderValue(name, value);
       } catch (error) {
         fail(line, `invalid header value for ${name}: ${error?.message || error}`);
       }
-      current.headers.push({ name, value });
+      current.headers.push({ name, value, detach: false });
       continue;
+    }
+    if (/^https:\/\//i.test(trimmed)) {
+      fail(line, `unsupported absolute URL rule: ${trimmed}`);
     }
     if (!trimmed.startsWith("/")) fail(line, `malformed path rule: ${trimmed}`);
     if (/\s/.test(trimmed) || /[\u0000-\u001F\u007F]/.test(trimmed)) fail(line, `invalid path pattern: ${trimmed}`);
+    const splats = (trimmed.match(/\*/g) || []).length;
+    if (splats > 1) fail(line, `multiple splats (*) are not supported in path pattern: ${trimmed}`);
+    if (/:[A-Za-z]\w*/.test(trimmed)) {
+      fail(line, `unsupported placeholder syntax in path pattern: ${trimmed}`);
+    }
     if (current && current.headers.length === 0) fail(current.line, `path rule has no headers: ${current.pattern}`);
+    if (rules.length >= MAX_HEADER_RULES) {
+      fail(line, `too many header rules (maximum ${MAX_HEADER_RULES})`);
+    }
     const pattern = trimmed;
     const expression = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
-    current = { pattern, regex: new RegExp(`^${expression}$`), headers: [], line };
+    current = { pattern, regex: new RegExp(`^${expression}$`), hasSplat: splats === 1, headers: [], line };
     rules.push(current);
   }
   if (current && current.headers.length === 0) fail(current.line, `path rule has no headers: ${current.pattern}`);
@@ -116,15 +156,55 @@ function urlPath(url) {
   }
 }
 
-/** Headers from every matching rule in order; a later rule replaces the same name. */
-export function matchHeaders(rules, url) {
+function resolveHeaders(rules, url) {
   const path = urlPath(url);
   const matched = new Map();
+  const detached = new Set();
   for (const rule of rules) {
     if (!rule.regex.test(path)) continue;
-    for (const { name, value } of rule.headers) matched.set(name.toLowerCase(), [name, value]);
+    for (const entry of rule.headers) {
+      const key = entry.name.toLowerCase();
+      if (entry.detach) {
+        matched.delete(key);
+        detached.add(key);
+        continue;
+      }
+      detached.delete(key);
+      if (matched.has(key)) {
+        const [existingName, existingValue] = matched.get(key);
+        matched.set(key, [existingName, `${existingValue}, ${entry.value}`]);
+      } else {
+        matched.set(key, [entry.name, entry.value]);
+      }
+    }
   }
-  return Object.fromEntries(matched.values());
+  return { matched, detached };
+}
+
+/** Headers from every matching rule in order, matching Cloudflare Pages semantics. */
+export function matchHeaders(rules, url) {
+  return Object.fromEntries(resolveHeaders(rules, url).matched.values());
+}
+
+function skippedLocalHeaders(rules) {
+  const seen = new Map();
+  for (const rule of rules) {
+    for (const entry of rule.headers) {
+      if (entry.detach) continue;
+      const key = entry.name.toLowerCase();
+      if (LOCAL_SKIPPED_HEADERS.has(key) && !seen.has(key)) seen.set(key, entry.name);
+    }
+  }
+  return [...seen.values()];
+}
+
+function filterLocalHeaders(headers) {
+  const filtered = [];
+  for (const [name, value] of Object.entries(headers)) {
+    if (LOCAL_SKIPPED_HEADERS.has(name.toLowerCase())) continue;
+    filtered.push([name, value]);
+  }
+  return Object.fromEntries(filtered);
 }
 
 /** Read a build directory's `_headers`, reporting errors with `source`. */
@@ -140,8 +220,11 @@ export function readHeaders(buildDir, source = join(buildDir, "_headers")) {
   return parseHeaders(text, source);
 }
 
-function mergeHeaders(base, extra) {
+function mergeHeaders(base, extra, detached = null) {
   const merged = new Map(Object.entries(base).map(([name, value]) => [name.toLowerCase(), [name, value]]));
+  if (detached) {
+    for (const key of detached) merged.delete(key);
+  }
   for (const [name, value] of Object.entries(extra)) merged.set(name.toLowerCase(), [name, value]);
   return Object.fromEntries(merged.values());
 }
@@ -217,17 +300,18 @@ function serveStatic(req, res, snapshot) {
     snapshot.references -= 1;
     releaseSnapshot(snapshot);
   });
-  const applied = matchHeaders(snapshot.rules, url);
+  const { matched, detached } = resolveHeaders(snapshot.rules, url);
+  const applied = filterLocalHeaders(Object.fromEntries(matched.values()));
   const file = resolveStatic(snapshot.dir, url);
   if (!file) {
-    res.writeHead(404, mergeHeaders({ "content-type": "text/plain" }, applied)).end("not found");
+    res.writeHead(404, mergeHeaders({ "content-type": "text/plain" }, applied, detached)).end("not found");
     return;
   }
   const immutable = url.startsWith("/_app/immutable/");
   const headers = mergeHeaders({
     "content-type": TYPES[extname(file)] || "application/octet-stream",
     "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
-  }, applied);
+  }, applied, detached);
   res.writeHead(200, headers);
   if (req.method === "HEAD") res.end();
   else createReadStream(file).pipe(res);
@@ -410,6 +494,10 @@ async function main() {
         throw error;
       }
       const previous = staticState;
+      const skipped = skippedLocalHeaders(next.rules);
+      if (skipped.length > 0) {
+        log(`skipping ${skipped.join(", ")} from _headers on the local server (production-only transport header)`);
+      }
       staticSnapshots.add(next);
       staticState = next;
       kind = "static";
