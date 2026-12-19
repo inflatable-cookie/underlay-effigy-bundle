@@ -9,6 +9,16 @@ fn require_success(result, message) {
     }
 }
 
+fn running_container() {
+    let args = ["python3", env("EFFIGY_PROFILE_HELPER"), "select", env("EFFIGY_PROFILE_STACK")];
+    if env("EFFIGY_PROFILE_HYBRID") == "true" { args.push("--hybrid"); }
+    let result = exec::run(args, #{ run_in: "host" });
+    require_success(result, "failed to select a running profile");
+    let name = str::trim(result["stdout"].to_string());
+    log_warn(`profile: using ${name}`);
+    return name;
+}
+
 fn required_config_string(path) {
     let value = config::get(path);
     if value.type_of() == "()" {
@@ -18,8 +28,7 @@ fn required_config_string(path) {
 }
 
 fn run_sql(sql) {
-    let system_name = required_config_string("systems.default");
-    let container_name = required_config_string(`systems.${system_name}.container`);
+    let container_name = running_container();
     let database_name = required_config_string("bundle.database");
     let result = exec::run(
         [
