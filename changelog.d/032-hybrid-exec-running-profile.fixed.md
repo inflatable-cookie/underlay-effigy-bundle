@@ -1,0 +1,1 @@
+`hybrid:exec` now runs against whichever of the `hybrid` and `hybrid-release` profiles is running, so migrations and seeds work against a release stack. It names the profile on stderr and refuses when neither or both are up.

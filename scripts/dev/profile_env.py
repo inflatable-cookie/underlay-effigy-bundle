@@ -8,6 +8,7 @@ report into the variables Underlay apps already read, bootstraps the
 profile's object store, and runs the bounded `dev:test` cycle.
 
     profile_env.py exec <container> [--self ROLE] -- COMMAND...
+    profile_env.py hybrid-exec -- COMMAND...
     profile_env.py bootstrap <container>
     profile_env.py test <container> --task SELECTOR --timeout SECS [--database-only]
     profile_env.py session <container>
@@ -41,6 +42,9 @@ SERVICE_WAIT_SECS = 120
 # with no `data_from`, so their volumes are named for the test environment and
 # belong to nothing else. Only these may be wiped.
 TEST_CONTAINERS = ("test", "test-db")
+# The profiles `hybrid:exec` may target, with the task that starts each. They
+# share data and hand over to each other, so only one should be up.
+HYBRID_PROFILES = {"hybrid": "dev:hybrid", "hybrid-release": "dev:hybrid:release"}
 
 
 class ProfileError(RuntimeError):
@@ -112,6 +116,37 @@ def status_report(repo: Path, container: str) -> dict:
     if not envelope.get("ok") or not isinstance(report, dict):
         raise ProfileError(f"`effigy container {container} status` refused: {envelope.get('error')}")
     return report
+
+
+def is_running(status: dict) -> bool:
+    """Whether any of the environment's containers is up.
+
+    The status report lists stopped containers too, so a listed service alone
+    says nothing.
+    """
+    for entry in status.get("services", []):
+        state = str(entry.get("status", "")).lower()
+        if state.split(" ", 1)[0] in ("up", "running") and not state.endswith("(paused)"):
+            return True
+    return False
+
+
+def running_hybrid_profile(repo: Path) -> tuple[str, dict]:
+    """The one hybrid profile that is up, with its status report.
+
+    Callers include database resets, so anything but exactly one refuses.
+    """
+    statuses = {name: status_report(repo, name) for name in HYBRID_PROFILES}
+    running = [name for name, status in statuses.items() if is_running(status)]
+    if not running:
+        starts = " or ".join(f"`effigy {task}`" for task in HYBRID_PROFILES.values())
+        raise ProfileError(f"no hybrid profile is running; start one with {starts}")
+    if len(running) > 1:
+        raise ProfileError(
+            f"{' and '.join(running)} both report as running; refusing to choose. "
+            "Stop one with `effigy container <name> down`."
+        )
+    return running[0], statuses[running[0]]
 
 
 def published_port(status: dict, service: str, container_port: int) -> int:
@@ -333,12 +368,18 @@ def database_environment(status: dict, database: str) -> dict[str, str]:
 
 
 def resolved_environment(
-    repo: Path, container: str, env: dict[str, str], wait: bool = False, database_only: bool = False
+    repo: Path,
+    container: str,
+    env: dict[str, str],
+    wait: bool = False,
+    database_only: bool = False,
+    status: dict | None = None,
 ) -> dict[str, str]:
     database = env.get("EFFIGY_PROFILE_DATABASE")
     if not database:
         raise ProfileError("EFFIGY_PROFILE_DATABASE is not set by the bundle")
-    status = status_report(repo, container)
+    if status is None:
+        status = status_report(repo, container)
     if database_only:
         if wait:
             wait_for_services(status, probes={"postgres": SERVICE_PROBES["postgres"]})
@@ -484,6 +525,8 @@ def main(argv: list[str]) -> int:
     run.add_argument("container")
     run.add_argument("--self", choices=("front", "admin"))
     run.add_argument("argv", nargs=argparse.REMAINDER)
+    hybrid = commands.add_parser("hybrid-exec")
+    hybrid.add_argument("argv", nargs=argparse.REMAINDER)
     boot = commands.add_parser("bootstrap")
     boot.add_argument("container")
     test = commands.add_parser("test")
@@ -513,9 +556,15 @@ def main(argv: list[str]) -> int:
 
     command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
     if not command:
-        raise ProfileError("usage: profile_env.py exec <container> [--self ROLE] -- COMMAND...")
-    env.update(resolved_environment(repo, args.container, env, wait=True))
-    if args.self:
+        raise ProfileError(f"usage: profile_env.py {args.command} ... -- COMMAND...")
+    if args.command == "hybrid-exec":
+        container, status = running_hybrid_profile(repo)
+        # stderr keeps the command's own output clean.
+        print(f"profile: using {container}", file=sys.stderr, flush=True)
+    else:
+        container, status = args.container, None
+    env.update(resolved_environment(repo, container, env, wait=True, status=status))
+    if args.command == "exec" and args.self:
         env["EFFIGY_PROFILE_PUBLIC_URL"] = env[f"EFFIGY_PROFILE_{args.self.upper()}_PUBLIC_URL"]
     os.execvpe(command[0], command, env)
     return 0
