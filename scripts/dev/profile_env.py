@@ -132,7 +132,7 @@ def is_running(status: dict) -> bool:
 
 
 def running_profile(repo: Path, profiles: dict[str, str], label: str) -> tuple[str, dict]:
-    """The one hybrid profile that is up, with its status report.
+    """The one eligible profile that is up, with its status report.
 
     Callers include database resets, so anything but exactly one refuses.
     """
@@ -143,15 +143,15 @@ def running_profile(repo: Path, profiles: dict[str, str], label: str) -> tuple[s
         raise ProfileError(f"no {label} profile is running; start one with {starts}")
     if len(running) > 1:
         raise ProfileError(
-            f"{' and '.join(running)} both report as running; refusing to choose. "
+            f"{' and '.join(running)} {'both' if len(running) == 2 else 'all'} report as running; refusing to choose. "
             "Stop one with `effigy container <name> down`."
         )
     return running[0], statuses[running[0]]
 
 
-
 def running_hybrid_profile(repo: Path) -> tuple[str, dict]:
     return running_profile(repo, HYBRID_PROFILES, "hybrid")
+
 
 def published_port(status: dict, service: str, container_port: int) -> int:
     """Host loopback port Effigy published for `service`'s `container_port`.
@@ -534,6 +534,7 @@ def main(argv: list[str]) -> int:
     select = commands.add_parser("select")
     select.add_argument("stack")
     select.add_argument("--hybrid", action="store_true")
+    select.add_argument("--stack-start", default="dev")
     boot = commands.add_parser("bootstrap")
     boot.add_argument("container")
     test = commands.add_parser("test")
@@ -551,7 +552,7 @@ def main(argv: list[str]) -> int:
     env = dict(os.environ)
     repo = repo_root()
     if args.command == "select":
-        profiles = {args.stack: "dev:container"}
+        profiles = {args.stack: args.stack_start}
         if args.hybrid:
             profiles.update(HYBRID_PROFILES)
         container, _ = running_profile(repo, profiles, "development")

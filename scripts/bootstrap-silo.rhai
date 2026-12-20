@@ -44,21 +44,13 @@ fn blob_bucket_name() {
 }
 
 fn running_container() {
-    let args = ["python3", env("EFFIGY_PROFILE_HELPER"), "select", env("EFFIGY_PROFILE_STACK")];
+    let args = ["python3", env("EFFIGY_PROFILE_HELPER"), "select", env("EFFIGY_PROFILE_STACK"), "--stack-start", env("EFFIGY_PROFILE_STACK_START")];
     if env("EFFIGY_PROFILE_HYBRID") == "true" { args.push("--hybrid"); }
     let result = exec::run(args, #{ run_in: "host" });
     require_success(result, "failed to select a running profile");
     let name = str::trim(result["stdout"].to_string());
     log_warn(`profile: using ${name}`);
     return name;
-}
-
-fn required_config_string(path) {
-    let value = config::get(path);
-    if value.type_of() == "()" {
-        throw `missing required Effigy config value: ${path}`;
-    }
-    return value.to_string();
 }
 
 fn require_success(result, message) {

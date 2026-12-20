@@ -10,7 +10,7 @@ fn require_success(result, message) {
 }
 
 fn running_container() {
-    let args = ["python3", env("EFFIGY_PROFILE_HELPER"), "select", env("EFFIGY_PROFILE_STACK")];
+    let args = ["python3", env("EFFIGY_PROFILE_HELPER"), "select", env("EFFIGY_PROFILE_STACK"), "--stack-start", env("EFFIGY_PROFILE_STACK_START")];
     if env("EFFIGY_PROFILE_HYBRID") == "true" { args.push("--hybrid"); }
     let result = exec::run(args, #{ run_in: "host" });
     require_success(result, "failed to select a running profile");
@@ -27,8 +27,7 @@ fn required_config_string(path) {
     return value.to_string();
 }
 
-fn run_sql(sql) {
-    let container_name = running_container();
+fn run_sql(sql, container_name) {
     let database_name = env("EFFIGY_PROFILE_DATABASE");
     let result = exec::run(
         [
@@ -49,6 +48,7 @@ fn run_sql(sql) {
 }
 
 fn smoke_error_logging() {
+    let container_name = running_container();
     let api_base_url = env("API_BASE_URL");
     if api_base_url == "" {
         api_base_url = "https://api." + required_config_string("bundle.host");
@@ -71,7 +71,7 @@ fn smoke_error_logging() {
     time::sleep_ms(1000);
 
     let sql = "SELECT json_build_object('error_code', error_code, 'message', message, 'handler_context', context->'handler_context') FROM platform.error_log WHERE error_code = 'smoke.forced_db_failure' ORDER BY occurred_at DESC LIMIT 1;";
-    let row_json = run_sql(sql);
+    let row_json = run_sql(sql, container_name);
     if row_json == "" {
         throw "no matching error_log row found for code smoke.forced_db_failure";
     }
@@ -101,7 +101,7 @@ fn error_log_metrics() {
 
     log(`Computing error-log metrics for the last ${window_hours} hour(s)`);
     let sql = "WITH windowed AS (SELECT context FROM platform.error_log WHERE occurred_at > now() - make_interval(hours => " + window_hours + ")), stats AS (SELECT COUNT(*)::int AS total_errors, COUNT(*) FILTER (WHERE context->'handler_context' IS NULL OR context->'handler_context' = 'null'::jsonb OR context->'handler_context' = '{}'::jsonb)::int AS null_handler_context FROM windowed) SELECT json_build_object('window_hours', " + window_hours + ", 'total_errors', total_errors, 'null_handler_context', null_handler_context, 'null_rate_percent', CASE WHEN total_errors = 0 THEN 0 ELSE ROUND((null_handler_context::numeric / total_errors::numeric) * 100, 2) END) FROM stats;";
-    let result = run_sql(sql);
+    let result = run_sql(sql, running_container());
     if result == "" {
         throw "failed to query error log metrics";
     }
