@@ -622,3 +622,8 @@ and patched Reference source that has since moved. The evidence above is what
 it recorded. Consumer qualification now runs against installed Effigy builds
 on disposable clones; see the v0.15 qualification lane in Queue.
 
+
+The Silo reconciliation and error-log database tasks select the single running
+whole-stack, hybrid or hybrid-release profile. They refuse an absent or ambiguous
+profile; source-only checks do not require a running profile. `hybrid:exec`
+continues to select only between the two hybrid profiles.

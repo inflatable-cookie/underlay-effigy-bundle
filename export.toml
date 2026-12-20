@@ -256,7 +256,7 @@ group = "Operations"
 description = "Reconcile local S3/Silo bucket and CORS rules against a running stack"
 run = [{ rhai = "{{ bundle.root }}/scripts/bootstrap-silo.rhai" }]
 run_in = "host"
-env = { EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
+env = { EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
 
 [tasks.validate]
 group = "Validation"
@@ -814,7 +814,7 @@ group = "Maintenance"
 description = "Smoke-test error logging delivery"
 run = [{ rhai = "{{ bundle.root }}/scripts/error-reporting.rhai" }]
 run_in = "host"
-env = { EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
+env = { EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
 
 [tasks."metrics:error-log"]
 visibility = "internal"
@@ -822,7 +822,7 @@ group = "Maintenance"
 description = "Inspect error-log metrics"
 run = [{ rhai = "{{ bundle.root }}/scripts/error-reporting.rhai" }]
 run_in = "host"
-env = { EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
+env = { EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
 
 [tasks."validate:error-reporting"]
 visibility = "internal"
@@ -830,4 +830,4 @@ group = "Maintenance"
 description = "Validate error-reporting configuration"
 run = [{ rhai = "{{ bundle.root }}/scripts/error-reporting.rhai" }]
 run_in = "host"
-env = { EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }
+env = { EFFIGY_PROFILE_DATABASE = "{{ inputs.databases|first }}", EFFIGY_PROFILE_HELPER = "{{ bundle.root }}/scripts/dev/profile_env.py", EFFIGY_PROFILE_STACK = "{{ inputs.container_name }}", EFFIGY_PROFILE_HYBRID = "{% if inputs.profiles.enabled %}true{% else %}false{% endif %}" }

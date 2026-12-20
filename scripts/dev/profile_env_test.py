@@ -334,6 +334,21 @@ else:
         self.assertIn("hybrid and hybrid-release both report as running", proc.stderr)
 
 
+class MaintenanceSelectionTest(unittest.TestCase):
+    def test_running_profiles_and_ambiguous_states(self):
+        profiles = {"stack": "dev:container", **profile_env.HYBRID_PROFILES}
+        for running in (("stack",), ("hybrid",), ("hybrid-release",), (), ("stack", "hybrid")):
+            with self.subTest(running=running):
+                def status(_repo, name):
+                    return {"services": [{"status": "Up" if name in running else "Exited"}]}
+                with mock.patch.object(profile_env, "status_report", side_effect=status):
+                    if len(running) == 1:
+                        self.assertEqual(profile_env.running_profile(Path("/repo"), profiles, "development")[0], running[0])
+                    else:
+                        with self.assertRaises(profile_env.ProfileError):
+                            profile_env.running_profile(Path("/repo"), profiles, "development")
+
+
 class RunningStateTest(unittest.TestCase):
     def test_only_an_up_container_counts(self) -> None:
         for state, expected in (

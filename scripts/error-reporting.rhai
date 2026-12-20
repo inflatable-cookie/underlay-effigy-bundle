@@ -29,7 +29,7 @@ fn required_config_string(path) {
 
 fn run_sql(sql) {
     let container_name = running_container();
-    let database_name = required_config_string("bundle.database");
+    let database_name = env("EFFIGY_PROFILE_DATABASE");
     let result = exec::run(
         [
         "psql",
@@ -42,7 +42,7 @@ fn run_sql(sql) {
         "-c",
         sql,
     ],
-        #{ run_in: "container", container: container_name, service: "postgres" },
+        #{ run_in: "container", container: container_name, service: "postgres", cwd: "/" },
     );
     require_success(result, "failed to query postgres");
     return result["stdout"].to_string();
