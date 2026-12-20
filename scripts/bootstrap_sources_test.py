@@ -144,6 +144,33 @@ class BootstrapSourcesTest(unittest.TestCase):
         root.mkdir()
         return Fixture(root, **kwargs)
 
+    def test_maintenance_tasks_select_running_profile(self) -> None:
+        # Run the real Rhai tasks while a PATH shim answers only their nested
+        # status calls. The fixture has no containers, so execution beyond
+        # selection fails harmlessly; stderr proves which target was selected.
+        real_effigy = shutil.which(EFFIGY)
+        self.assertIsNotNone(real_effigy)
+        for task in ("silo:reconcile", "metrics:error-log"):
+            for running in (("stack",), ("hybrid",), ("hybrid-release",), (), ("stack", "hybrid")):
+                with self.subTest(task=task, running=running):
+                    fx = self.fixture(inputs={"profiles.enabled": True, "project_name": "fixture-dev"})
+                    bindir = fx.root / "bin"
+                    bindir.mkdir()
+                    fake = bindir / "effigy"
+                    fake.write_text("#!/usr/bin/env python3\nimport json, sys\nrunning = " + repr(running) + "\nname = sys.argv[-3]\nprint(json.dumps({'ok': True, 'result': {'services': [{'status': 'Up' if name in running else 'Exited'}]}}))\n")
+                    fake.chmod(0o755)
+                    env = {**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "EFFIGY_PROFILE_REPO": str(fx.consumer)}
+                    proc = subprocess.run([real_effigy, task], cwd=fx.consumer, env=env,
+                                          capture_output=True, text=True, timeout=120)
+                    output = proc.stdout + proc.stderr
+                    if len(running) == 1:
+                        self.assertIn("profile: using " + running[0], output)
+                    elif not running:
+                        self.assertIn("no development profile is running", output)
+                    else:
+                        self.assertIn("refusing to choose", output)
+                    self.assertNotEqual(proc.returncode, 0, output)
+
     def assert_no_retired(self, effective: dict) -> None:
         self.assertEqual(set(effective.get("bootstrap", {})) - {"setup", "start"}, set(), "retired bootstrap keys")
         text = json.dumps(effective)
