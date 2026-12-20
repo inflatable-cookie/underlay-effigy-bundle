@@ -43,12 +43,14 @@ fn blob_bucket_name() {
     return base + "-media";
 }
 
-fn required_config_string(path) {
-    let value = config::get(path);
-    if value.type_of() == "()" {
-        throw `missing required Effigy config value: ${path}`;
-    }
-    return value.to_string();
+fn running_container() {
+    let args = ["python3", env("EFFIGY_PROFILE_HELPER"), "select", env("EFFIGY_PROFILE_STACK"), "--stack-start", env("EFFIGY_PROFILE_STACK_START")];
+    if env("EFFIGY_PROFILE_HYBRID") == "true" { args.push("--hybrid"); }
+    let result = exec::run(args, #{ run_in: "host" });
+    require_success(result, "failed to select a running profile");
+    let name = str::trim(result["stdout"].to_string());
+    log_warn(`profile: using ${name}`);
+    return name;
 }
 
 fn require_success(result, message) {
@@ -61,8 +63,7 @@ let host = bundle_host();
 let front_domain = route_domain(host, "bundle.routes.front", "");
 let admin_domain = route_domain(host, "bundle.routes.admin", "admin");
 let bucket = blob_bucket_name();
-let system_name = required_config_string("systems.default");
-let container_name = required_config_string(`systems.${system_name}.container`);
+let container_name = running_container();
 
 // Silo's mc accepts S3 XML CORS configuration only.
 let cors_xml = "<CORSConfiguration><CORSRule><AllowedOrigin>https://"

@@ -484,3 +484,7 @@ and add your own, drop the override and set `generate_extra`.
 The hook's ordering and failure recovery are in
 [dev secrets contract](docs/knowledge/contracts/dev-secrets.md). Check the hook
 with `effigy proof:secrets-generate`.
+
+`silo:reconcile` and the error-log database tasks select the single running
+whole-stack or hybrid profile and print its name. Stop extra profiles before
+running them; they refuse when none or more than one is running.

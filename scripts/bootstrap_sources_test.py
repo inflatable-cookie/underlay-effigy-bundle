@@ -144,6 +144,47 @@ class BootstrapSourcesTest(unittest.TestCase):
         root.mkdir()
         return Fixture(root, **kwargs)
 
+    def test_maintenance_tasks_select_running_profile(self) -> None:
+        # Run the real Rhai tasks while a PATH shim answers only their nested
+        # status calls. The fixture has no containers, so execution beyond
+        # selection fails harmlessly; stderr proves which target was selected.
+        real_effigy = shutil.which(EFFIGY)
+        self.assertIsNotNone(real_effigy)
+        for task in ("silo:reconcile", "metrics:error-log", "smoke:error-logging"):
+            cases = ((), ("stack", "hybrid")) if task == "smoke:error-logging" else (("stack",), ("hybrid",), ("hybrid-release",), (), ("stack", "hybrid"))
+            for running in cases:
+                with self.subTest(task=task, running=running):
+                    fx = self.fixture(inputs={"profiles.enabled": True, "project_name": "fixture-dev"})
+                    bindir = fx.root / "bin"
+                    bindir.mkdir()
+                    fake = bindir / "effigy"
+                    fake.write_text("#!/usr/bin/env python3\nimport json, sys\nrunning = " + repr(running) + "\nname = sys.argv[-3]\nprint(json.dumps({'ok': True, 'result': {'services': [{'status': 'Up' if name in running else 'Exited'}]}}))\n")
+                    fake.chmod(0o755)
+                    env = {**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "EFFIGY_PROFILE_REPO": str(fx.consumer)}
+                    proc = subprocess.run([real_effigy, task], cwd=fx.consumer, env=env,
+                                          capture_output=True, text=True, timeout=120)
+                    output = proc.stdout + proc.stderr
+                    if len(running) == 1:
+                        self.assertIn("profile: using " + running[0], proc.stderr)
+                        self.assertNotIn("profile: using ", proc.stdout)
+                    elif not running:
+                        self.assertIn("start one with `effigy dev`", output)
+                    else:
+                        self.assertIn("refusing to choose", output)
+                    self.assertNotEqual(proc.returncode, 0, output)
+
+    def test_maintenance_start_hint_matches_rendered_session(self) -> None:
+        for inputs, expected in (({}, "dev"), ({"profiles.enabled": True}, "dev"),
+                                 ({"profiles.enabled": True, "profiles.dev": "hybrid"}, "dev:container")):
+            with self.subTest(inputs=inputs):
+                fx = self.fixture(inputs=inputs)
+                eff = fx.effective()
+                for task in ("silo:reconcile", "metrics:error-log", "smoke:error-logging", "validate:error-reporting"):
+                    env = eff["tasks"][task]["env"]
+                    self.assertEqual(env["EFFIGY_PROFILE_STACK_START"], expected)
+                    self.assertEqual(env["EFFIGY_PROFILE_DATABASE"], "fixture")
+                self.assertIn(expected, eff["tasks"])
+
     def assert_no_retired(self, effective: dict) -> None:
         self.assertEqual(set(effective.get("bootstrap", {})) - {"setup", "start"}, set(), "retired bootstrap keys")
         text = json.dumps(effective)
